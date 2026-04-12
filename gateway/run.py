@@ -576,6 +576,7 @@ class GatewayRunner:
         import threading as _threading
         self._agent_cache: Dict[str, tuple] = {}
         self._agent_cache_lock = _threading.Lock()
+        self._external_message_handler_cache: Dict[str, Dict[str, Any]] = {}
 
         # Per-session model overrides from /model command.
         # Key: session_key, Value: dict with model/provider/api_key/base_url/api_mode
@@ -3332,6 +3333,75 @@ class GatewayRunner:
             if not found_in_history:
                 message_text = f'[Replying to: "{reply_snippet}"]\n\n{message_text}'
 
+        external_payload = await self._maybe_handle_via_external_message_handler(
+            event,
+            session_entry=session_entry,
+            history=history,
+            context_prompt=context_prompt,
+        )
+        if external_payload:
+            hook_ctx = {
+                "platform": source.platform.value if source.platform else "",
+                "user_id": source.user_id,
+                "session_id": session_entry.session_id,
+                "message": message_text[:500],
+                "external_handler": True,
+            }
+            await self.hooks.emit("agent:start", hook_ctx)
+            adapter = self.adapters.get(source.platform)
+            if adapter:
+                _thread_metadata = {"thread_id": event.source.thread_id} if event.source.thread_id else None
+                await self._send_structured_platform_payload(
+                    adapter,
+                    chat_id=source.chat_id,
+                    text=str(external_payload.get("text") or external_payload.get("response_text") or external_payload.get("response") or ""),
+                    media_paths=list(external_payload.get("media_paths") or []),
+                    media_captions=list(external_payload.get("media_captions") or []),
+                    send_text_after_media=bool(external_payload.get("send_text_after_media")),
+                    trailing_text=str(external_payload.get("trailing_text") or ""),
+                    reply_to=event.message_id,
+                    metadata=_thread_metadata,
+                )
+                for delivery in list(external_payload.get("deliveries") or []):
+                    if not isinstance(delivery, dict):
+                        continue
+                    target_platform = str(delivery.get("platform") or (source.platform.value if source.platform else "")).strip()
+                    if target_platform == (source.platform.value if source.platform else ""):
+                        target_adapter = adapter
+                    else:
+                        try:
+                            target_adapter = self.adapters.get(Platform(target_platform))
+                        except Exception:
+                            logger.warning("Skipping external delivery with unknown platform %r", target_platform)
+                            continue
+                    if not target_adapter:
+                        continue
+                    await self._send_structured_platform_payload(
+                        target_adapter,
+                        chat_id=str(delivery.get("chat_id") or source.chat_id),
+                        text=str(delivery.get("text") or delivery.get("response_text") or delivery.get("response") or ""),
+                        media_paths=list(delivery.get("media_paths") or []),
+                        media_captions=list(delivery.get("media_captions") or []),
+                        send_text_after_media=bool(delivery.get("send_text_after_media")),
+                        trailing_text=str(delivery.get("trailing_text") or ""),
+                        metadata=_thread_metadata if target_adapter is adapter else None,
+                    )
+            ts = datetime.now().isoformat()
+            self._append_external_handler_transcript(
+                session_entry,
+                history=history,
+                user_text=message_text,
+                payload=external_payload,
+                source=source,
+                ts=ts,
+            )
+            await self.hooks.emit("agent:end", {
+                **hook_ctx,
+                "response": self._render_structured_payload_for_transcript(external_payload)[:500],
+                "external_handler": True,
+            })
+            return None
+
         try:
             # Emit agent:start hook
             hook_ctx = {
@@ -4967,6 +5037,223 @@ class GatewayRunner:
 
         except Exception as e:
             logger.warning("Post-stream media extraction failed: %s", e)
+
+    def _load_external_message_handler(self, handler_path: str):
+        """Load a profile-local external message handler script."""
+        import importlib.util
+
+        raw_path = str(handler_path or "").strip()
+        if not raw_path:
+            return None, None
+
+        path = Path(raw_path).expanduser()
+        if not path.is_absolute():
+            path = (_hermes_home / path).resolve()
+        if not path.exists():
+            logger.warning("External message handler not found: %s", path)
+            return None, path
+
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = None
+
+        cache_key = str(path)
+        cached = self._external_message_handler_cache.get(cache_key)
+        if cached and cached.get("mtime") == mtime:
+            return cached.get("handler"), path
+
+        spec = importlib.util.spec_from_file_location(
+            f"hermes_gateway_handler_{abs(hash(cache_key))}", path
+        )
+        if spec is None or spec.loader is None:
+            logger.warning("Could not load external message handler spec: %s", path)
+            return None, path
+
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        handler = getattr(module, "handle_message", None) or getattr(module, "handle", None)
+        if not callable(handler):
+            logger.warning(
+                "External message handler %s has no callable handle_message(event, context)",
+                path,
+            )
+            return None, path
+
+        self._external_message_handler_cache[cache_key] = {
+            "mtime": mtime,
+            "handler": handler,
+        }
+        return handler, path
+
+    async def _maybe_handle_via_external_message_handler(
+        self,
+        event: MessageEvent,
+        *,
+        session_entry,
+        history: List[Dict[str, Any]],
+        context_prompt: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Allow a platform-local script to short-circuit the normal agent path."""
+        source = event.source
+        if not source or not source.platform:
+            return None
+
+        platform_cfg = getattr(self.config, "platforms", {}).get(source.platform)
+        extra = getattr(platform_cfg, "extra", {}) if platform_cfg else {}
+        if not isinstance(extra, dict):
+            extra = {}
+        handler_path = extra.get("message_handler_path")
+        if not handler_path:
+            return None
+
+        try:
+            handler, resolved_path = self._load_external_message_handler(handler_path)
+        except Exception as e:
+            logger.error("Failed to load external message handler %s: %s", handler_path, e, exc_info=True)
+            return None
+        if handler is None:
+            return None
+
+        context = {
+            "event": event,
+            "source": source,
+            "session_entry": session_entry,
+            "session_key": session_entry.session_key,
+            "history": history,
+            "context_prompt": context_prompt,
+            "hermes_home": str(_hermes_home),
+            "handler_path": str(resolved_path) if resolved_path else str(handler_path),
+        }
+
+        try:
+            result = handler(event, context)
+            if asyncio.iscoroutine(result):
+                result = await result
+        except Exception as e:
+            logger.error(
+                "External message handler failed for %s on %s: %s",
+                resolved_path or handler_path,
+                source.platform.value,
+                e,
+                exc_info=True,
+            )
+            return None
+
+        if result is None or result is False:
+            return None
+        if isinstance(result, str):
+            return {"handled": True, "text": result}
+        if not isinstance(result, dict):
+            logger.warning(
+                "External message handler %s returned unsupported type %s",
+                resolved_path or handler_path,
+                type(result).__name__,
+            )
+            return None
+        if result.get("handled") is False:
+            return None
+        result.setdefault("handled", True)
+        return result
+
+    async def _send_structured_platform_payload(
+        self,
+        adapter,
+        *,
+        chat_id: str,
+        text: str = "",
+        media_paths: Optional[List[str]] = None,
+        media_captions: Optional[List[str]] = None,
+        send_text_after_media: bool = False,
+        trailing_text: str = "",
+        reply_to: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Deliver a structured payload with optional media captions/order."""
+        media_paths = list(media_paths or [])
+        media_captions = list(media_captions or [])
+
+        async def _send_media_file(path: str, caption: Optional[str] = None) -> None:
+            ext = Path(path).suffix.lower()
+            image_exts = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
+            video_exts = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'}
+            audio_exts = {'.ogg', '.opus', '.mp3', '.wav', '.m4a'}
+            if ext in image_exts:
+                await adapter.send_image_file(chat_id=chat_id, image_path=path, caption=caption, reply_to=reply_to, metadata=metadata)
+            elif ext in video_exts:
+                await adapter.send_video(chat_id=chat_id, video_path=path, caption=caption, reply_to=reply_to, metadata=metadata)
+            elif ext in audio_exts:
+                await adapter.send_voice(chat_id=chat_id, audio_path=path, caption=caption, reply_to=reply_to, metadata=metadata)
+            else:
+                await adapter.send_document(chat_id=chat_id, file_path=path, caption=caption, reply_to=reply_to, metadata=metadata)
+
+        if text and not send_text_after_media:
+            await adapter._send_with_retry(chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+
+        for idx, media_path in enumerate(media_paths):
+            caption = media_captions[idx] if idx < len(media_captions) else None
+            await _send_media_file(media_path, caption=caption)
+
+        if text and send_text_after_media:
+            await adapter._send_with_retry(chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+
+        if trailing_text:
+            await adapter._send_with_retry(chat_id=chat_id, content=trailing_text, reply_to=reply_to, metadata=metadata)
+
+    def _render_structured_payload_for_transcript(self, payload: Dict[str, Any]) -> str:
+        """Flatten a structured external-handler payload into transcript text."""
+        transcript_text = str(payload.get("transcript_assistant") or "").strip()
+        if transcript_text:
+            return transcript_text
+
+        parts: List[str] = []
+        text = str(payload.get("text") or payload.get("response_text") or payload.get("response") or "").strip()
+        if text:
+            parts.append(text)
+        for media_path in payload.get("media_paths") or []:
+            parts.append(f"MEDIA:{media_path}")
+        trailing = str(payload.get("trailing_text") or "").strip()
+        if trailing:
+            parts.append(trailing)
+        return "\n".join(parts).strip()
+
+    def _append_external_handler_transcript(
+        self,
+        session_entry,
+        *,
+        history: List[Dict[str, Any]],
+        user_text: str,
+        payload: Dict[str, Any],
+        source,
+        ts: str,
+    ) -> None:
+        """Persist an external-handler turn into the transcript/session store."""
+        if not history:
+            self.session_store.append_to_transcript(
+                session_entry.session_id,
+                {
+                    "role": "session_meta",
+                    "tools": [],
+                    "model": "external_message_handler",
+                    "platform": source.platform.value if source.platform else "",
+                    "timestamp": ts,
+                }
+            )
+
+        self.session_store.append_to_transcript(
+            session_entry.session_id,
+            {"role": "user", "content": user_text, "timestamp": ts}
+        )
+        assistant_text = self._render_structured_payload_for_transcript(payload)
+        if assistant_text:
+            self.session_store.append_to_transcript(
+                session_entry.session_id,
+                {"role": "assistant", "content": assistant_text, "timestamp": ts}
+            )
+        self.session_store.update_session(
+            session_entry.session_key,
+            last_prompt_tokens=0,
+        )
 
     async def _handle_rollback_command(self, event: MessageEvent) -> str:
         """Handle /rollback command — list or restore filesystem checkpoints."""

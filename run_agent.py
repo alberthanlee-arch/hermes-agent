@@ -2659,6 +2659,7 @@ class AIAgent:
                 except Exception:
                     pass  # corrupted existing file — allow the overwrite
 
+            _ctx = getattr(self, "context_compressor", None)
             entry = {
                 "session_id": self.session_id,
                 "model": self.model,
@@ -2669,6 +2670,12 @@ class AIAgent:
                 "system_prompt": self._cached_system_prompt or "",
                 "tools": self.tools or [],
                 "message_count": len(cleaned),
+                "last_prompt_tokens": getattr(_ctx, "last_prompt_tokens", 0) if _ctx else 0,
+                "last_completion_tokens": getattr(_ctx, "last_completion_tokens", 0) if _ctx else 0,
+                "context_window": getattr(_ctx, "context_length", 0) if _ctx else 0,
+                "input_tokens": getattr(self, "session_input_tokens", 0),
+                "output_tokens": getattr(self, "session_output_tokens", 0),
+                "total_tokens": getattr(self, "session_total_tokens", 0),
                 "messages": cleaned,
             }
 

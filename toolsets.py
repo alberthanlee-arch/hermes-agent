@@ -44,6 +44,8 @@ _HERMES_CORE_TOOLS = [
     "browser_type", "browser_scroll", "browser_back",
     "browser_press", "browser_get_images",
     "browser_vision", "browser_console",
+    # Native desktop operator tools
+    "desktop_control", "desktop_workflow", "desktop_history",
     # Text-to-speech
     "text_to_speech",
     # Planning & memory
@@ -117,6 +119,12 @@ TOOLSETS = {
             "browser_press", "browser_get_images",
             "browser_vision", "browser_console", "web_search"
         ],
+        "includes": []
+    },
+
+    "desktop": {
+        "description": "Native desktop operator tools for Bert's local macOS machine: app control, workflow bundles, and audit history",
+        "tools": ["desktop_control", "desktop_workflow", "desktop_history"],
         "includes": []
     },
     
