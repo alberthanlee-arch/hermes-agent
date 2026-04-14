@@ -2426,10 +2426,13 @@ class GatewayRunner:
                     return await self._handle_approve_command(event)
                 return await self._handle_deny_command(event)
 
-            # /background must bypass the running-agent guard — it starts a
-            # parallel task and must never interrupt the active conversation.
-            if _cmd_def_inner and _cmd_def_inner.name == "background":
-                return await self._handle_background_command(event)
+            # /background and /orchestrate must bypass the running-agent guard.
+            # They manage parallel/out-of-band work and must never interrupt the
+            # active conversation.
+            if _cmd_def_inner and _cmd_def_inner.name in {"background", "orchestrate"}:
+                if _cmd_def_inner.name == "background":
+                    return await self._handle_background_command(event)
+                return await self._handle_orchestrate_command(event)
 
             if event.message_type == MessageType.PHOTO:
                 logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key[:20])
@@ -2593,6 +2596,9 @@ class GatewayRunner:
 
         if canonical == "rollback":
             return await self._handle_rollback_command(event)
+
+        if canonical == "orchestrate":
+            return await self._handle_orchestrate_command(event)
 
         if canonical == "background":
             return await self._handle_background_command(event)
@@ -5313,6 +5319,78 @@ class GatewayRunner:
                 f"A pre-rollback snapshot was saved automatically."
             )
         return f"❌ {result['error']}"
+
+    async def _handle_orchestrate_command(self, event: MessageEvent) -> str:
+        """Handle /orchestrate [on|off|status|run|toggle]."""
+        from hermes_cli.orchestrate import (
+            ORCHESTRATE_DEFAULT_SCHEDULE,
+            ORCHESTRATE_JOB_NAME,
+            build_delivery_target,
+            disable_orchestrate,
+            enable_orchestrate,
+            get_orchestrate_status,
+            run_orchestrate_now,
+        )
+
+        action = (event.get_command_args() or "").strip().lower() or "toggle"
+        if action not in {"on", "off", "status", "run", "toggle"}:
+            return "Usage: /orchestrate [on|off|status|run|toggle]"
+
+        try:
+            if action == "status":
+                status = get_orchestrate_status()
+                if not status["exists"]:
+                    return f"⏸ **{ORCHESTRATE_JOB_NAME}** is off. Use `/orchestrate on`."
+                job = status["job"]
+                return (
+                    f"🎛 **{ORCHESTRATE_JOB_NAME}**\n"
+                    f"State: `{job.get('state', 'scheduled')}`\n"
+                    f"Schedule: `{job.get('schedule') or ORCHESTRATE_DEFAULT_SCHEDULE}`\n"
+                    f"Deliver: `{job.get('deliver', 'local')}`\n"
+                    f"Next run: `{job.get('next_run_at', 'N/A')}`"
+                )
+
+            if action == "run":
+                result = run_orchestrate_now()
+                job = result["job"]
+                return (
+                    f"🚀 Triggered **{ORCHESTRATE_JOB_NAME}** now.\n"
+                    f"Job ID: `{job.get('job_id')}`"
+                )
+
+            if action == "off":
+                result = disable_orchestrate()
+                if result["mode"] == "already_off":
+                    return f"⏸ **{ORCHESTRATE_JOB_NAME}** is already off."
+                job = result["job"]
+                return (
+                    f"⏸ Paused **{ORCHESTRATE_JOB_NAME}**.\n"
+                    f"Job ID: `{job.get('job_id')}`"
+                )
+
+            status = get_orchestrate_status()
+            should_enable = action == "on" or (action == "toggle" and not status["enabled"])
+            if should_enable:
+                deliver = build_delivery_target(event.source)
+                result = enable_orchestrate(deliver=deliver)
+                job = result["job"]
+                return (
+                    f"✅ **{ORCHESTRATE_JOB_NAME}** {result['mode']} and triggered now.\n"
+                    f"Schedule: `{ORCHESTRATE_DEFAULT_SCHEDULE}`\n"
+                    f"Deliver: `{deliver}`\n"
+                    f"Job ID: `{job.get('job_id')}`"
+                )
+
+            result = disable_orchestrate()
+            job = result.get("job") or {}
+            if result["mode"] == "already_off":
+                return f"⏸ **{ORCHESTRATE_JOB_NAME}** is already off."
+            return (
+                f"⏸ Paused **{ORCHESTRATE_JOB_NAME}**.\n"
+                f"Job ID: `{job.get('job_id')}`"
+            )
+        except Exception as e:
+            return f"❌ /orchestrate failed: {e}"
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /background <prompt> — run a prompt in a separate background session.

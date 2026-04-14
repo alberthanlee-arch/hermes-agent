@@ -176,6 +176,22 @@ class TestCommandBypassActiveSession:
             "/background response was not sent back to the user"
         )
 
+    @pytest.mark.asyncio
+    async def test_orchestrate_bypasses_guard(self):
+        """/orchestrate must bypass so cron control works during active sessions."""
+        adapter = _make_adapter()
+        sk = _session_key()
+        adapter._active_sessions[sk] = asyncio.Event()
+
+        await adapter.handle_message(_make_event("/orchestrate status"))
+
+        assert sk not in adapter._pending_messages, (
+            "/orchestrate was queued as a pending message instead of being dispatched"
+        )
+        assert any("handled:orchestrate" in r for r in adapter.sent_responses), (
+            "/orchestrate response was not sent back to the user"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Tests: non-bypass messages still get queued

@@ -1,0 +1,7 @@
+[Unit]
+Description=DNA ERP after-hours orders backfill stop
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && scripts/stop_orders_backfill.sh'

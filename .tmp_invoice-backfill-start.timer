@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly start timer for DNA ERP invoice backfill (Pacific time)
+
+[Timer]
+OnCalendar=*-*-* 22:00:00 America/Los_Angeles
+Persistent=true
+Unit=invoice-backfill-start.service
+
+[Install]
+WantedBy=timers.target

@@ -4886,14 +4886,84 @@ class HermesCLI:
             print("       DISCORD_BOT_TOKEN=your_token")
             print(f"    2. Or configure settings in {display_hermes_home()}/config.yaml")
             print()
-    
+
+    def _handle_orchestrate_command(self, cmd: str):
+        """Handle /orchestrate [on|off|status|run|toggle]."""
+        from hermes_cli.orchestrate import (
+            ORCHESTRATE_DEFAULT_SCHEDULE,
+            ORCHESTRATE_JOB_NAME,
+            disable_orchestrate,
+            enable_orchestrate,
+            get_orchestrate_status,
+            run_orchestrate_now,
+        )
+
+        parts = cmd.split(None, 1)
+        action = parts[1].strip().lower() if len(parts) > 1 else "toggle"
+        if action not in {"", "on", "off", "status", "run", "toggle"}:
+            print("(._.) Usage: /orchestrate [on|off|status|run|toggle]")
+            return
+        if action == "":
+            action = "toggle"
+
+        try:
+            if action == "status":
+                status = get_orchestrate_status()
+                if not status["exists"]:
+                    print(f"(._.) {ORCHESTRATE_JOB_NAME} is off. Use /orchestrate on")
+                    return
+                job = status["job"]
+                print(f"(^_^) {ORCHESTRATE_JOB_NAME}: {job.get('state', 'scheduled')}")
+                print(f"  Schedule: {job.get('schedule') or ORCHESTRATE_DEFAULT_SCHEDULE}")
+                print(f"  Deliver: {job.get('deliver', 'local')}")
+                print(f"  Next run: {job.get('next_run_at', 'N/A')}")
+                return
+
+            if action == "run":
+                result = run_orchestrate_now()
+                job = result["job"]
+                print(f"(^_^) Triggered {ORCHESTRATE_JOB_NAME} now")
+                print(f"  Job ID: {job.get('job_id')}")
+                return
+
+            if action == "off":
+                result = disable_orchestrate()
+                if result["mode"] == "already_off":
+                    print(f"(._.) {ORCHESTRATE_JOB_NAME} is already off")
+                    return
+                job = result["job"]
+                print(f"(-_-) Paused {ORCHESTRATE_JOB_NAME}")
+                print(f"  Job ID: {job.get('job_id')}")
+                return
+
+            status = get_orchestrate_status()
+            should_enable = action == "on" or (action == "toggle" and not status["enabled"])
+            if should_enable:
+                result = enable_orchestrate(deliver="local")
+                job = result["job"]
+                print(f"(^_^) {ORCHESTRATE_JOB_NAME} {result['mode']} and triggered now")
+                print(f"  Schedule: {ORCHESTRATE_DEFAULT_SCHEDULE}")
+                print(f"  Deliver: local")
+                print(f"  Job ID: {job.get('job_id')}")
+                return
+
+            result = disable_orchestrate()
+            job = result.get("job") or {}
+            if result["mode"] == "already_off":
+                print(f"(._.) {ORCHESTRATE_JOB_NAME} is already off")
+            else:
+                print(f"(-_-) Paused {ORCHESTRATE_JOB_NAME}")
+                print(f"  Job ID: {job.get('job_id')}")
+        except Exception as e:
+            print(f"(x_x) /orchestrate failed: {e}")
+
     def process_command(self, command: str) -> bool:
         """
         Process a slash command.
-        
+
         Args:
             command: The command string (starting with /)
-            
+
         Returns:
             bool: True to continue, False to exit
         """
@@ -5040,6 +5110,8 @@ class HermesCLI:
             self.save_conversation()
         elif canonical == "cron":
             self._handle_cron_command(cmd_original)
+        elif canonical == "orchestrate":
+            self._handle_orchestrate_command(cmd_original)
         elif canonical == "skills":
             with self._busy_command(self._slow_command_status(cmd_original)):
                 self._handle_skills_command(cmd_original)

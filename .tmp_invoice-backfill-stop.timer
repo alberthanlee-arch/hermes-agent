@@ -1,0 +1,10 @@
+[Unit]
+Description=Morning stop timer for DNA ERP invoice backfill (Pacific time)
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 America/Los_Angeles
+Persistent=true
+Unit=invoice-backfill-stop.service
+
+[Install]
+WantedBy=timers.target

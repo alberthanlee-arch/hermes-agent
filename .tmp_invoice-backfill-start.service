@@ -1,0 +1,7 @@
+[Unit]
+Description=DNA ERP after-hours invoice backfill start
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && set -a && . /srv/dna-erp/config/invoice_backfill_afterhours.env && set +a && scripts/start_invoice_backfill.sh'
