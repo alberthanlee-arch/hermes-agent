@@ -1,6 +1,9 @@
 # Hermes Agent - Development Guide
+# Prompt v2026-04-14b — Hermes agent repo guide
 
 Instructions for AI coding assistants and developers working on the hermes-agent codebase.
+
+Task boundary: this file governs work inside the hermes-agent codebase only. For external repos, production hosts, or unrelated runtime tasks, rely on the active task instructions and local project context instead of importing hermes-agent-specific assumptions.
 
 ## Development Environment
 
