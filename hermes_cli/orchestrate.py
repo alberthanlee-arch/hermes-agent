@@ -9,12 +9,19 @@ from tools.cronjob_tools import cronjob as cronjob_tool
 
 ORCHESTRATE_JOB_NAME = "paperclip-orchestrator"
 ORCHESTRATE_DEFAULT_SCHEDULE = "every 30m"
-ORCHESTRATE_SKILLS = ["paperclip-vps-api-first-ops"]
+ORCHESTRATE_SKILLS = [
+    "paperclip-vps-api-first-ops",
+    "paperclip-orchestrator-gsa-parity-lane",
+    "paperclip-active-workspace-vs-canonical-repo",
+]
 ORCHESTRATE_PROMPT = """Run the AJL Paperclip orchestration lane against the live authenticated VPS Paperclip instance.
 
 Operating target:
 - base URL: http://100.83.106.126:3100
 - company id: b7257213-9182-4f87-bb93-d8902fedb24e
+- short aliases to prefer when you need filesystem references on the VPS Paperclip lane:
+  - /home/lee/pc-ajl -> company root
+  - /home/lee/pc-proj -> project root
 - mode: non-heartbeat operation; you must manually wake agents after you materially unblock or redirect them
 
 Primary objective:
@@ -35,7 +42,11 @@ Execution rules:
 12. We have extensive linesheet knowledge. Consider opening or advancing linesheet-related parity lanes earlier when they can move real GSA parity forward.
 13. Favor concrete movement over passive summaries. If you can answer, patch, assign, create an issue, wake, or re-route, do it.
 14. Keep issues in_progress when real progress is posted and active work should continue. Only leave an issue blocked if it is still genuinely blocked after your action.
-15. Never expose secrets, tokens, passcodes, or raw credentials in board comments or the final report.
+15. Prefer short alias paths over deep .paperclip paths. Use or create short aliases first, then reference those aliases consistently in prompts/comments/handoffs instead of pasting giant workspace paths over and over.
+16. Before sending long Paperclip workspace paths into Hermes/Paperclip lanes, shorten them. Prefer concise host/repo/workspace proofs such as host + short alias + git SHA rather than full nested instance paths unless exact depth is strictly required.
+17. For Claude-side multi-step implementation lanes, concise STATE.md progress checkpoints are allowed and encouraged when they materially improve resume quality. Keep them short, factual, and path-light.
+18. Overnight, aggressively seek more parity issues once the current queue is grounded. If discovery reveals a missing parity lane, open it, route it, and wake the owner.
+19. Never expose secrets, tokens, passcodes, or raw credentials in board comments or the final report.
 
 Per-run deliverable back to the user:
 - bullet list of issues touched

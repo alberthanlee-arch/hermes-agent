@@ -175,6 +175,28 @@ class TestIncomingDocumentHandling:
         assert "[Content of" not in (event.text or "")
 
     @pytest.mark.asyncio
+    async def test_xls_document_cached(self, adapter):
+        """A legacy .xls attachment should be downloaded, cached, typed as DOCUMENT."""
+        xls_bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1fake-xls-content"
+
+        with _mock_aiohttp_download(xls_bytes):
+            msg = make_message([
+                make_attachment(
+                    filename="DNA-etd-4.10.26-REDUCED-INVOICE.xls",
+                    content_type="application/vnd.ms-excel",
+                )
+            ])
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert event.message_type == MessageType.DOCUMENT
+        assert len(event.media_urls) == 1
+        assert os.path.exists(event.media_urls[0])
+        assert event.media_types == ["application/vnd.ms-excel"]
+        assert event.media_urls[0].endswith(".xls")
+        assert "[Content of" not in (event.text or "")
+
+    @pytest.mark.asyncio
     async def test_txt_content_injected(self, adapter):
         """.txt file under 100KB should have its content injected into event.text."""
         file_content = b"Hello from a text file"
