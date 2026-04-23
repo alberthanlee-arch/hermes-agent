@@ -567,8 +567,23 @@ def format_auth_error(error: Exception) -> str:
     if not isinstance(error, AuthError):
         return str(error)
 
+    provider = (error.provider or "").strip().lower()
+
     if error.relogin_required:
-        return f"{error} Run `hermes model` to re-authenticate."
+        if provider == "openai-codex":
+            return (
+                "Codex re-auth required — run `hermes auth add openai-codex` "
+                "(or `hermes auth`) to sign in again."
+            )
+        return f"Re-auth required — run `hermes auth` to sign in again. ({error})"
+
+    if provider == "openai-codex" and error.code in {
+        "temporarily_unavailable",
+        "codex_refresh_failed",
+        "codex_refresh_invalid_json",
+        "codex_refresh_missing_access_token",
+    }:
+        return "Codex auth refresh issue — retry in a few seconds."
 
     if error.code == "subscription_required":
         return (
@@ -1657,8 +1672,21 @@ def resolve_codex_runtime_credentials(
                 should_refresh = _codex_access_token_is_expiring(access_token, refresh_skew_seconds)
 
             if should_refresh:
-                tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
-                access_token = str(tokens.get("access_token", "") or "").strip()
+                try:
+                    tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
+                    access_token = str(tokens.get("access_token", "") or "").strip()
+                except AuthError:
+                    # If refresh failed but the current access token is still
+                    # usable, keep serving it instead of hard-failing the
+                    # runtime. This gives gateway/CLI sessions a grace window
+                    # when the refresh token was revoked or consumed elsewhere
+                    # but the access token has not actually expired yet.
+                    if access_token and not _codex_access_token_is_expiring(access_token, 0):
+                        logger.warning(
+                            "Codex token refresh failed, but current access token is still valid; continuing without refresh"
+                        )
+                    else:
+                        raise
 
     base_url = (
         os.getenv("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")

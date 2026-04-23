@@ -15,6 +15,7 @@ from hermes_cli.auth import (
     _read_codex_tokens,
     _save_codex_tokens,
     _import_codex_cli_tokens,
+    format_auth_error,
     get_codex_auth_status,
     get_provider_auth_state,
     resolve_codex_runtime_credentials,
@@ -190,3 +191,53 @@ def test_resolve_returns_hermes_auth_store_source(tmp_path, monkeypatch):
     assert creds["source"] == "hermes-auth-store"
     assert creds["provider"] == "openai-codex"
     assert creds["base_url"] == DEFAULT_CODEX_BASE_URL
+
+
+def test_resolve_codex_runtime_credentials_keeps_valid_access_token_when_refresh_fails(tmp_path, monkeypatch):
+    hermes_home = tmp_path / "hermes"
+    _setup_hermes_auth(hermes_home, access_token="access-still-valid", refresh_token="refresh-stale")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr("hermes_cli.auth._codex_access_token_is_expiring", lambda token, skew: skew > 0)
+
+    def _boom(tokens, timeout_seconds):
+        raise AuthError(
+            "Codex token refresh failed with status 401.",
+            provider="openai-codex",
+            code="codex_refresh_failed",
+            relogin_required=True,
+        )
+
+    monkeypatch.setattr("hermes_cli.auth._refresh_codex_auth_tokens", _boom)
+
+    resolved = resolve_codex_runtime_credentials()
+
+    assert resolved["api_key"] == "access-still-valid"
+    assert resolved["source"] == "hermes-auth-store"
+
+
+def test_format_auth_error_codex_relogin_message():
+    err = AuthError(
+        "Codex token refresh failed with status 401.",
+        provider="openai-codex",
+        code="codex_refresh_failed",
+        relogin_required=True,
+    )
+
+    message = format_auth_error(err)
+
+    assert message.startswith("Codex re-auth required")
+    assert "hermes auth add openai-codex" in message
+    assert "status 401" not in message
+
+
+def test_format_auth_error_codex_temporary_refresh_message():
+    err = AuthError(
+        "Codex token refresh failed with status 503.",
+        provider="openai-codex",
+        code="temporarily_unavailable",
+        relogin_required=False,
+    )
+
+    message = format_auth_error(err)
+
+    assert message == "Codex auth refresh issue — retry in a few seconds."

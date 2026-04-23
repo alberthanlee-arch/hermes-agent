@@ -595,6 +595,12 @@ class CredentialPool:
                 return entry
         except Exception as exc:
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
+            if self.provider == "openai-codex" and not _codex_access_token_is_expiring(entry.access_token, 0):
+                logger.warning(
+                    "Codex refresh failed for pool entry %s, but the current access token is still valid; using existing token",
+                    entry.id,
+                )
+                return entry
             # For anthropic claude_code entries: the refresh token may have been
             # consumed by another process. Check if ~/.claude/.credentials.json
             # has a newer token pair and retry once.

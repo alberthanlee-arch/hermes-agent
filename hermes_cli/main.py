@@ -102,6 +102,23 @@ def _apply_profile_override() -> None:
     profile_name = None
     consume = 0
 
+    # Profile-scoped messaging env can leak in from an already-profiled shell
+    # (or a different launchd job) before --profile is applied. When that
+    # happens, the process can resolve the correct HERMES_HOME but still route
+    # Discord/Telegram/etc. using stale channel gating from another profile.
+    #
+    # Keep this list narrow and profile-scoped: auth tokens stay intact, while
+    # channel/home-routing values are rebuilt from the selected profile's config.
+    profile_scoped_env_keys = (
+        "DISCORD_REQUIRE_MENTION",
+        "DISCORD_FREE_RESPONSE_CHANNELS",
+        "DISCORD_IGNORED_CHANNELS",
+        "DISCORD_ALLOWED_CHANNELS",
+        "DISCORD_NO_THREAD_CHANNELS",
+        "DISCORD_HOME_CHANNEL",
+        "DISCORD_HOME_CHANNEL_NAME",
+    )
+
     # 1. Check for explicit -p / --profile flag
     for i, arg in enumerate(argv):
         if arg in ("--profile", "-p") and i + 1 < len(argv):
@@ -144,6 +161,10 @@ def _apply_profile_override() -> None:
             )
             return
         os.environ["HERMES_HOME"] = hermes_home
+        profile_home = str(Path(hermes_home) / "home")
+        os.environ["HOME"] = profile_home
+        for key in profile_scoped_env_keys:
+            os.environ.pop(key, None)
         # Strip the flag from argv so argparse doesn't choke
         if consume > 0:
             for i, arg in enumerate(argv):

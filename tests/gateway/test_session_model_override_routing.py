@@ -17,6 +17,7 @@ import pytest
 import gateway.run as gateway_run
 from gateway.config import Platform
 from gateway.session import SessionSource
+from hermes_cli.auth import AuthError
 
 
 class _CapturingAgent:
@@ -158,3 +159,79 @@ async def test_background_task_prefers_session_override_over_global_runtime(monk
     assert _CapturingAgent.last_init["api_mode"] == "codex_responses"
     assert _CapturingAgent.last_init["base_url"] == "https://chatgpt.com/backend-api/codex"
     assert _CapturingAgent.last_init["api_key"] == "***"
+
+
+def test_run_agent_formats_reauth_guidance_on_runtime_auth_failure(monkeypatch):
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {})
+    monkeypatch.setattr(gateway_run, "load_dotenv", lambda *args, **kwargs: None)
+
+    def _boom(*args, **kwargs):
+        raise AuthError(
+            "Codex token refresh failed with status 401.",
+            provider="openai-codex",
+            code="codex_refresh_failed",
+            relogin_required=True,
+        )
+
+    runner = _make_runner()
+    runner._resolve_session_agent_runtime = _boom
+
+    source = SessionSource(
+        platform=Platform.LOCAL,
+        chat_id="cli",
+        chat_name="CLI",
+        chat_type="dm",
+        user_id="user-1",
+    )
+
+    result = asyncio.run(
+        runner._run_agent(
+            message="ping",
+            context_prompt="",
+            history=[],
+            source=source,
+            session_id="session-1",
+            session_key="agent:main:local:dm",
+        )
+    )
+
+    assert result["final_response"].startswith("⚠️ Provider authentication failed: Codex re-auth required")
+    assert "hermes auth add openai-codex" in result["final_response"]
+    assert "status 401" not in result["final_response"]
+
+
+def test_run_agent_formats_temporary_codex_refresh_issue(monkeypatch):
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {})
+    monkeypatch.setattr(gateway_run, "load_dotenv", lambda *args, **kwargs: None)
+
+    def _boom(*args, **kwargs):
+        raise AuthError(
+            "Codex token refresh failed with status 503.",
+            provider="openai-codex",
+            code="temporarily_unavailable",
+            relogin_required=False,
+        )
+
+    runner = _make_runner()
+    runner._resolve_session_agent_runtime = _boom
+
+    source = SessionSource(
+        platform=Platform.LOCAL,
+        chat_id="cli",
+        chat_name="CLI",
+        chat_type="dm",
+        user_id="user-1",
+    )
+
+    result = asyncio.run(
+        runner._run_agent(
+            message="ping",
+            context_prompt="",
+            history=[],
+            source=source,
+            session_id="session-1",
+            session_key="agent:main:local:dm",
+        )
+    )
+
+    assert result["final_response"] == "⚠️ Provider authentication failed: Codex auth refresh issue — retry in a few seconds."

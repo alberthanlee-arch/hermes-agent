@@ -9620,8 +9620,13 @@ class GatewayRunner:
                     model, runtime_kwargs.get("provider"), (session_key or "")[:30],
                 )
             except Exception as exc:
+                try:
+                    from hermes_cli.runtime_provider import format_runtime_provider_error
+                    auth_message = format_runtime_provider_error(exc)
+                except Exception:
+                    auth_message = str(exc)
                 return {
-                    "final_response": f"⚠️ Provider authentication failed: {exc}",
+                    "final_response": f"⚠️ Provider authentication failed: {auth_message}",
                     "messages": [],
                     "api_calls": 0,
                     "tools": [],
