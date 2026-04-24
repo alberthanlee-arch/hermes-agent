@@ -1,0 +1,8 @@
+[Unit]
+Description=DNA ERP catalog sync (customers/products/browse)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+Nice=10
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && scripts/run_catalog_sync.sh >> logs/catalog_sync.log 2>&1'

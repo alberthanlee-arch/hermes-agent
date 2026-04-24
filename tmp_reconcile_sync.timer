@@ -1,0 +1,10 @@
+[Unit]
+Description=DNA ERP reconcile sync timer (every 6 hours)
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:45:00 UTC
+Persistent=true
+Unit=reconcile-sync.service
+
+[Install]
+WantedBy=timers.target

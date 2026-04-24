@@ -1,0 +1,10 @@
+[Unit]
+Description=DNA ERP ops sync timer (every 30 minutes)
+
+[Timer]
+OnCalendar=*-*-* *:10,40:00 UTC
+Persistent=true
+Unit=ops-sync.service
+
+[Install]
+WantedBy=timers.target

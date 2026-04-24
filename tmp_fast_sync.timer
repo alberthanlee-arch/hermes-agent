@@ -1,0 +1,10 @@
+[Unit]
+Description=DNA ERP fast sync timer (every 15 minutes)
+
+[Timer]
+OnCalendar=*-*-* *:05,20,35,50:00 UTC
+Persistent=true
+Unit=fast-sync.service
+
+[Install]
+WantedBy=timers.target

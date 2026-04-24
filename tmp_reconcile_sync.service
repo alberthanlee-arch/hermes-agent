@@ -1,0 +1,8 @@
+[Unit]
+Description=DNA ERP deep reconcile sync
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+Nice=10
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && scripts/run_reconcile_sync.sh >> logs/reconcile_sync.log 2>&1'

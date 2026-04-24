@@ -1,0 +1,8 @@
+[Unit]
+Description=DNA ERP ops sync (PO + inventory)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+Nice=10
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && scripts/run_ops_sync.sh >> logs/ops_sync.log 2>&1'

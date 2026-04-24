@@ -1,0 +1,8 @@
+[Unit]
+Description=DNA ERP fast transactional sync (orders/invoices/payments)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/dna-erp
+Nice=10
+ExecStart=/bin/bash -lc 'cd /srv/dna-erp && scripts/run_fast_sync.sh >> logs/fast_sync.log 2>&1'
