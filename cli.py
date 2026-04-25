@@ -6075,6 +6075,8 @@ class HermesCLI:
             self._handle_agents_command()
         elif canonical == "background":
             self._handle_background_command(cmd_original)
+        elif canonical == "orchestrate":
+            self._handle_orchestrate_command(cmd_original)
         elif canonical == "btw":
             self._handle_btw_command(cmd_original)
         elif canonical == "queue":
@@ -6248,6 +6250,67 @@ class HermesCLI:
         else:
             ChatConsole().print("[bold red]Plan mode unavailable: input queue not initialized[/]")
     
+    def _handle_orchestrate_command(self, cmd: str):
+        """Handle /orchestrate [on|off|status|run|toggle]."""
+        from hermes_cli.orchestrate import (
+            disable_orchestrate,
+            enable_orchestrate,
+            get_orchestrate_status,
+            run_orchestrate_now,
+            toggle_orchestrate,
+        )
+
+        parts = cmd.strip().split(maxsplit=1)
+        action = parts[1].strip().lower() if len(parts) > 1 and parts[1].strip() else "toggle"
+        if action not in {"on", "off", "status", "run", "toggle"}:
+            _cprint("  Usage: /orchestrate [on|off|status|run|toggle]")
+            _cprint("  Bare /orchestrate defaults to toggle.")
+            return
+
+        if action == "status":
+            status = get_orchestrate_status()
+            if not status.get("exists"):
+                _cprint(f"  🪄 /orchestrate is off — no cron job exists yet. Schedule: {status.get('schedule')}")
+                return
+            state = "on" if status.get("enabled") else "off"
+            _cprint(f"  🪄 /orchestrate is {state}")
+            _cprint(f"  Job ID: {status.get('job_id')}")
+            _cprint(f"  Schedule: {status.get('schedule')}")
+            if status.get("deliver"):
+                _cprint(f"  Deliver: {status.get('deliver')}")
+            return
+
+        if action == "run":
+            result = run_orchestrate_now()
+            if result.get("missing"):
+                _cprint("  🪄 /orchestrate has no job to run yet. Use /orchestrate on first.")
+                return
+            _cprint(f"  ▶️ Orchestrator triggered now. Job ID: {result.get('job_id')}")
+            return
+
+        if action == "off":
+            result = disable_orchestrate()
+            if result.get("missing"):
+                _cprint("  🪄 /orchestrate is already off.")
+                return
+            _cprint(f"  ⏸️ /orchestrate is off. Job ID: {result.get('job_id')}")
+            return
+
+        if action == "on":
+            result = enable_orchestrate(deliver="local")
+            _cprint(f"  ✅ /orchestrate is on. Job ID: {result.get('job_id')}")
+            _cprint(f"  Schedule: {result.get('schedule')}")
+            _cprint(f"  Deliver: {result.get('deliver')}")
+            return
+
+        result = toggle_orchestrate(deliver="local")
+        if result.get("toggled_to") == "off":
+            _cprint(f"  ⏸️ /orchestrate toggled off. Job ID: {result.get('job_id')}")
+            return
+        _cprint(f"  ✅ /orchestrate toggled on. Job ID: {result.get('job_id')}")
+        _cprint(f"  Schedule: {result.get('schedule')}")
+        _cprint(f"  Deliver: {result.get('deliver')}")
+
     def _handle_background_command(self, cmd: str):
         """Handle /background <prompt> — run a prompt in a separate background session.
 

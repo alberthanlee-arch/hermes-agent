@@ -95,6 +95,14 @@ _hermes_home = get_hermes_home()
 # User-managed env files should override stale shell exports on restart.
 from dotenv import load_dotenv  # backward-compat for tests that monkeypatch this symbol
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.orchestrate import (
+    build_orchestrate_delivery_target,
+    disable_orchestrate,
+    enable_orchestrate,
+    get_orchestrate_status,
+    run_orchestrate_now,
+    toggle_orchestrate,
+)
 _env_path = _hermes_home / '.env'
 load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(__file__).resolve().parents[1] / '.env')
 
@@ -3375,6 +3383,11 @@ class GatewayRunner:
             if _cmd_def_inner and _cmd_def_inner.name == "background":
                 return await self._handle_background_command(event)
 
+            # /orchestrate must bypass too — it controls a cron-backed lane and
+            # should toggle immediately even while the current run is busy.
+            if _cmd_def_inner and _cmd_def_inner.name == "orchestrate":
+                return await self._handle_orchestrate_command(event)
+
             # Session-level toggles that are safe to run mid-agent —
             # /yolo can unblock a pending approval prompt, /verbose cycles
             # the tool-progress display mode for the ongoing stream.
@@ -3667,6 +3680,9 @@ class GatewayRunner:
 
         if canonical == "background":
             return await self._handle_background_command(event)
+
+        if canonical == "orchestrate":
+            return await self._handle_orchestrate_command(event)
 
         if canonical == "btw":
             return await self._handle_btw_command(event)
@@ -6437,6 +6453,68 @@ class GatewayRunner:
                 f"A pre-rollback snapshot was saved automatically."
             )
         return f"❌ {result['error']}"
+
+    async def _handle_orchestrate_command(self, event: MessageEvent) -> str:
+        """Handle /orchestrate [on|off|status|run|toggle]."""
+        action = (event.get_command_args().strip().lower() or "toggle")
+        if action not in {"on", "off", "status", "run", "toggle"}:
+            return (
+                "Usage: /orchestrate [on|off|status|run|toggle]\n"
+                "Bare /orchestrate defaults to toggle."
+            )
+
+        if action == "status":
+            status = get_orchestrate_status()
+            if not status.get("exists"):
+                return (
+                    "🪄 /orchestrate is off — no cron job exists yet.\n"
+                    f"Schedule: {status.get('schedule', 'unknown')}"
+                )
+            state = "on" if status.get("enabled") else "off"
+            parts = [
+                f"🪄 /orchestrate is {state}",
+                f"Job ID: {status.get('job_id')}",
+                f"Schedule: {status.get('schedule')}",
+            ]
+            if status.get("deliver"):
+                parts.append(f"Deliver: {status.get('deliver')}")
+            if status.get("state"):
+                parts.append(f"State: {status.get('state')}")
+            if status.get("last_status"):
+                parts.append(f"Last run: {status.get('last_status')}")
+            return "\n".join(parts)
+
+        if action == "run":
+            result = run_orchestrate_now()
+            if result.get("missing"):
+                return "🪄 /orchestrate has no job to run yet. Use `/orchestrate on` first."
+            return f"▶️ Orchestrator triggered now.\nJob ID: {result.get('job_id')}"
+
+        if action == "off":
+            result = disable_orchestrate()
+            if result.get("missing"):
+                return "🪄 /orchestrate is already off."
+            return f"⏸️ /orchestrate is off.\nJob ID: {result.get('job_id')}"
+
+        deliver = build_orchestrate_delivery_target(event.source)
+        if action == "on":
+            result = enable_orchestrate(deliver=deliver)
+            return (
+                f"✅ /orchestrate is on.\n"
+                f"Job ID: {result.get('job_id')}\n"
+                f"Schedule: {result.get('schedule')}\n"
+                f"Deliver: {result.get('deliver')}"
+            )
+
+        result = toggle_orchestrate(deliver=deliver)
+        if result.get("toggled_to") == "off":
+            return f"⏸️ /orchestrate toggled off.\nJob ID: {result.get('job_id')}"
+        return (
+            f"✅ /orchestrate toggled on.\n"
+            f"Job ID: {result.get('job_id')}\n"
+            f"Schedule: {result.get('schedule')}\n"
+            f"Deliver: {result.get('deliver')}"
+        )
 
     async def _handle_background_command(self, event: MessageEvent) -> str:
         """Handle /background <prompt> — run a prompt in a separate background session.
