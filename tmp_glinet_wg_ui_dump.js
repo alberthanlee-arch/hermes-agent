@@ -1,0 +1,21 @@
+const fs = require('fs');
+const { chromium } = require('playwright');
+const secret=JSON.parse(fs.readFileSync('/Users/lee/.hermes/profiles/lisa/home/shared/lisa-secrets/router-192-168-8-1.json','utf8'));
+(async()=>{
+ const browser=await chromium.launch({headless:true});
+ const page=await browser.newPage({ignoreHTTPSErrors:true, viewport:{width:1600,height:1200}});
+ await page.goto('https://127.0.0.1:18443', {waitUntil:'networkidle'});
+ await page.fill('input[type="password"], input[placeholder*="password" i]', secret.password);
+ await page.click('button:has-text("Login"), button[type="submit"]');
+ await page.waitForTimeout(3000);
+ await page.getByText('VPN', {exact:true}).first().click();
+ await page.waitForTimeout(500);
+ await page.getByText('WireGuard Client', {exact:true}).first().click();
+ await page.waitForTimeout(5000);
+ const text=await page.locator('body').innerText();
+ console.log(text.slice(text.indexOf('WireGuard Client'), text.indexOf('WireGuard Client')+4000));
+ const controls=await page.locator('button, input, [role=button], .el-button, .ant-btn').evaluateAll(els=>els.slice(0,80).map((e,i)=>({i, tag:e.tagName, text:e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'', cls:e.className, disabled:e.disabled||e.getAttribute('aria-disabled')})));
+ console.log('CONTROLS', JSON.stringify(controls,null,2));
+ await page.screenshot({path:'/tmp/glinet_wg.png', fullPage:true});
+ await browser.close();
+})();

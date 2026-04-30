@@ -1,0 +1,2 @@
+const fs=require('fs'); const {chromium}=require('playwright');
+(async()=>{const browser=await chromium.launch({headless:true}); const page=await browser.newPage({ignoreHTTPSErrors:true}); await page.goto('https://127.0.0.1:18443',{waitUntil:'networkidle'}); const srcs=await page.evaluate(()=>[...document.scripts].map(s=>s.src)); for(const src of srcs){ if(!src) continue; const txt=await page.evaluate(async (src)=>await (await fetch(src)).text(), src); fs.writeFileSync('/tmp/glinet_app_real.js',txt); console.log('wrote',txt.length); } await browser.close();})();
