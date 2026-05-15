@@ -145,9 +145,37 @@ def maybe_auto_title(
     Only generates a title when:
     - This appears to be the first user→assistant exchange
     - No title is already set
+
+    Operators can disable this per profile with either:
+    - ``session_titles.auto_generate: false``
+    - ``auxiliary.title_generation.enabled: false``
+    - ``auxiliary.title_generation.provider: none|off|disabled``
+
+    This matters for local/single-slot gateway profiles: auto-title runs after
+    the user-facing response and can otherwise compete with the foreground
+    model, emit confusing retry/status lines, or make a healthy response look
+    like it failed.
     """
     if not session_db or not session_id or not user_message or not assistant_response:
         return
+
+    try:
+        from hermes_cli.config import load_config
+
+        cfg = load_config() or {}
+        title_cfg = cfg.get("session_titles") or {}
+        aux_title_cfg = (cfg.get("auxiliary") or {}).get("title_generation") or {}
+        if str(title_cfg.get("auto_generate", "true")).lower() in {"0", "false", "no", "off", "disabled"}:
+            logger.debug("Auto-title skipped: session_titles.auto_generate disabled")
+            return
+        if str(aux_title_cfg.get("enabled", "true")).lower() in {"0", "false", "no", "off", "disabled"}:
+            logger.debug("Auto-title skipped: auxiliary.title_generation.enabled disabled")
+            return
+        if str(aux_title_cfg.get("provider", "")).lower() in {"none", "off", "disabled"}:
+            logger.debug("Auto-title skipped: auxiliary.title_generation.provider disabled")
+            return
+    except Exception:
+        logger.debug("Auto-title config check failed; continuing with default behavior", exc_info=True)
 
     # Count user messages in history to detect first exchange.
     # conversation_history includes the exchange that just happened,
