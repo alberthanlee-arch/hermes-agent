@@ -14849,8 +14849,14 @@ class GatewayRunner:
         else:
             _status_thread_metadata = self._thread_metadata_for_source(source, event_message_id) if _progress_thread_id else None
 
+        _lifecycle_status_enabled = bool(
+            resolve_display_setting(user_config, platform_key, "lifecycle_status", True)
+        )
+
         def _status_callback_sync(event_type: str, message: str) -> None:
             if not _status_adapter or not _run_still_current():
+                return
+            if event_type == "lifecycle" and not _lifecycle_status_enabled:
                 return
             try:
                 _fut = asyncio.run_coroutine_threadsafe(
@@ -15113,7 +15119,15 @@ class GatewayRunner:
             agent.step_callback = _step_callback_sync if _hooks_ref.loaded_hooks else None
             agent.stream_delta_callback = _stream_delta_cb
             agent.interim_assistant_callback = _interim_assistant_cb if _want_interim_messages else None
+            # If per-platform lifecycle status is disabled, suppress lifecycle
+            # emissions at the agent chokepoint in addition to the gateway send
+            # gate.  Cached agents and retry/backoff code can emit noisy status
+            # text (e.g. "⏳ Retrying in …") after the main response; keeping
+            # the callback wired preserves warn-channel delivery while the
+            # suppress flag prevents lifecycle/status bubbles for opted-out
+            # platforms.
             agent.status_callback = _status_callback_sync
+            agent.suppress_lifecycle_status = not _lifecycle_status_enabled
             agent.reasoning_config = reasoning_config
             agent.service_tier = self._service_tier
             agent.request_overrides = turn_route.get("request_overrides") or {}
@@ -15638,8 +15652,22 @@ class GatewayRunner:
                     _title_failure_cb = getattr(
                         agent, "_emit_auxiliary_failure", None
                     )
+                    try:
+                        from hermes_cli.config import load_config as _load_full_config
+                        _full_cfg = _load_full_config()
+                        _title_aux_cfg = (_full_cfg.get("auxiliary") or {}).get("title_generation") or {}
+                        _title_session_cfg = _full_cfg.get("session_titles") or {}
+                        _title_generation_enabled = bool(
+                            _title_aux_cfg.get(
+                                "enabled",
+                                _title_session_cfg.get("auto_generate", True),
+                            )
+                        )
+                    except Exception:
+                        _title_generation_enabled = True
                     maybe_auto_title_kwargs = {
                         "failure_callback": _title_failure_cb,
+                        "enabled": _title_generation_enabled,
                         "main_runtime": {
                             "model": getattr(agent, "model", None),
                             "provider": getattr(agent, "provider", None),

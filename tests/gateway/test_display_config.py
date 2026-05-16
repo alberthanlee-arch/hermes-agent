@@ -55,6 +55,21 @@ class TestResolveDisplaySetting:
         # Unknown platform, no config → global default "all"
         assert resolve_display_setting(config, "unknown_platform", "tool_progress") == "all"
 
+    def test_lifecycle_status_defaults_on_but_can_be_disabled_per_platform(self):
+        """Retry/backoff lifecycle status bubbles are separately suppressible."""
+        from gateway.display_config import resolve_display_setting
+
+        assert resolve_display_setting({}, "discord", "lifecycle_status") is True
+
+        config = {
+            "display": {
+                "platforms": {
+                    "discord": {"lifecycle_status": False},
+                },
+            }
+        }
+        assert resolve_display_setting(config, "discord", "lifecycle_status") is False
+
     def test_fallback_parameter_used_last(self):
         """Explicit fallback is used when nothing else matches."""
         from gateway.display_config import resolve_display_setting

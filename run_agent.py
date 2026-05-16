@@ -1382,6 +1382,7 @@ class AIAgent:
         self.stream_delta_callback = stream_delta_callback
         self.interim_assistant_callback = interim_assistant_callback
         self.status_callback = status_callback
+        self.suppress_lifecycle_status = False
         self.tool_gen_callback = tool_gen_callback
 
         
@@ -2894,6 +2895,8 @@ class AIAgent:
         This helper never raises — exceptions are swallowed so it cannot
         interrupt the retry/fallback logic.
         """
+        if getattr(self, "suppress_lifecycle_status", False):
+            return
         try:
             self._vprint(f"{self.log_prefix}{message}", force=True)
         except Exception:

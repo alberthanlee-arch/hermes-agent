@@ -139,6 +139,7 @@ def maybe_auto_title(
     failure_callback: Optional[FailureCallback] = None,
     main_runtime: dict = None,
     title_callback: Optional[TitleCallback] = None,
+    enabled: bool = True,
 ) -> None:
     """Fire-and-forget title generation after the first exchange.
 
@@ -146,6 +147,9 @@ def maybe_auto_title(
     - This appears to be the first user→assistant exchange
     - No title is already set
     """
+    if not enabled:
+        return
+
     if not session_db or not session_id or not user_message or not assistant_response:
         return
 

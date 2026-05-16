@@ -41,6 +41,12 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     # live, just cleaned up after success so the chat doesn't fill up with
     # stale breadcrumbs. Failed runs leave bubbles in place as breadcrumbs.
     "cleanup_progress": False,
+    # Whether gateway lifecycle statuses (provider retry/backoff, rate-limit
+    # waits, compression/fallback status) should be sent as visible chat
+    # bubbles. On by default for backward compatibility; profiles can disable
+    # it per platform to keep Discord/Slack channels quiet while preserving
+    # warning messages.
+    "lifecycle_status": True,
 }
 
 # ---------------------------------------------------------------------------
@@ -190,7 +196,7 @@ def _normalise(setting: str, value: Any) -> Any:
         if value is True:
             return "all"
         return str(value).lower()
-    if setting in {"show_reasoning", "streaming"}:
+    if setting in {"show_reasoning", "streaming", "lifecycle_status"}:
         if isinstance(value, str):
             return value.lower() in {"true", "1", "yes", "on"}
         return bool(value)

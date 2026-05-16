@@ -441,6 +441,26 @@ class TestPreflightCompression:
         assert "Compacting context" in events[0][1]
         assert events[1] == ("compress", "started")
 
+    def test_suppress_lifecycle_status_blocks_gateway_callback(self, agent):
+        """Gateway opt-out should silence lifecycle chatter at the agent chokepoint."""
+        events = []
+        agent.status_callback = lambda ev, msg: events.append((ev, msg))
+        agent.suppress_lifecycle_status = True
+
+        agent._emit_status("⏳ Retrying in 2.4s (attempt 1/3)...")
+
+        assert events == []
+
+    def test_suppress_lifecycle_status_does_not_block_warnings(self, agent):
+        """Lifecycle suppression must not hide explicit user-visible warnings."""
+        events = []
+        agent.status_callback = lambda ev, msg: events.append((ev, msg))
+        agent.suppress_lifecycle_status = True
+
+        agent._emit_warning("⚠ Important warning")
+
+        assert events == [("warn", "⚠ Important warning")]
+
     def test_preflight_compresses_oversized_history(self, agent):
         """When loaded history exceeds the model's context threshold, compress before API call."""
         agent.compression_enabled = True
