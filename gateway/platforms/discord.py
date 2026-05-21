@@ -658,7 +658,13 @@ class DiscordAdapter(BasePlatformAdapter):
             # bot from coming online at all, so avoid requesting members intent
             # unless it is actually necessary.
             intents = Intents.default()
-            intents.message_content = True
+            # Message Content is privileged. DM-only bots can connect without it
+            # when the Discord Developer Portal intent is not enabled; guild
+            # channel responses still require the portal intent or a mention-only
+            # interaction path. Default stays enabled for existing profiles.
+            intents.message_content = os.getenv("DISCORD_MESSAGE_CONTENT_INTENT", "true").strip().lower() not in {
+                "false", "0", "no", "off"
+            }
             intents.dm_messages = True
             intents.guild_messages = True
             intents.members = (
