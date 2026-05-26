@@ -679,6 +679,20 @@ class APIServerAdapter(BasePlatformAdapter):
         self._model_name: str = self._resolve_model_name(
             extra.get("model_name", os.getenv("API_SERVER_MODEL_NAME", "")),
         )
+        self._chat_tool_progress_as_content: bool = _coerce_request_bool(
+            extra.get(
+                "chat_tool_progress_as_content",
+                os.getenv("API_SERVER_CHAT_TOOL_PROGRESS_AS_CONTENT", ""),
+            ),
+            default=False,
+        )
+        self._chat_tool_progress_events: bool = _coerce_request_bool(
+            extra.get(
+                "chat_tool_progress_events",
+                os.getenv("API_SERVER_CHAT_TOOL_PROGRESS_EVENTS", "true"),
+            ),
+            default=True,
+        )
         self._app: Optional["web.Application"] = None
         self._runner: Optional["web.AppRunner"] = None
         self._site: Optional["web.TCPSite"] = None
@@ -1469,6 +1483,22 @@ class APIServerAdapter(BasePlatformAdapter):
             last_activity = time.monotonic()
 
             # Helper — route a queue item to the correct SSE event.
+            async def _emit_content_chunk(content: str) -> None:
+                content_chunk = {
+                    "id": completion_id, "object": "chat.completion.chunk",
+                    "created": created, "model": model,
+                    "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+                }
+                await response.write(f"data: {json.dumps(content_chunk)}\n\n".encode())
+
+            def _tool_progress_content(payload: Dict[str, Any]) -> str:
+                tool = str(payload.get("tool") or "tool")
+                status = str(payload.get("status") or "running")
+                label = str(payload.get("label") or tool)
+                if status == "completed":
+                    return f"\n[Hermes tool completed: {tool}]\n"
+                return f"\n[Hermes tool running: {label}]\n"
+
             async def _emit(item):
                 """Write a single queue item to the SSE stream.
 
@@ -1478,19 +1508,26 @@ class APIServerAdapter(BasePlatformAdapter):
                 frontends can display them without storing the markers in
                 conversation history.  See #6972 for the original event,
                 #16588 for the ``toolCallId``/``status`` lifecycle fields.
+
+                Some OpenAI-compatible frontends (notably Open WebUI when
+                connected through /v1/chat/completions) ignore custom SSE
+                event names.  ``chat_tool_progress_as_content`` is an opt-in
+                compatibility mode that mirrors a short, human-readable tool
+                lifecycle marker into normal ``delta.content`` chunks while
+                preserving the structured custom event for clients that use it.
                 """
                 if isinstance(item, tuple) and len(item) == 2 and item[0] == "__tool_progress__":
-                    event_data = json.dumps(item[1])
+                    if not self._chat_tool_progress_events:
+                        return time.monotonic()
+                    payload = item[1] if isinstance(item[1], dict) else {"tool": "tool", "status": "running"}
+                    if self._chat_tool_progress_as_content:
+                        await _emit_content_chunk(_tool_progress_content(payload))
+                    event_data = json.dumps(payload)
                     await response.write(
                         f"event: hermes.tool.progress\ndata: {event_data}\n\n".encode()
                     )
                 else:
-                    content_chunk = {
-                        "id": completion_id, "object": "chat.completion.chunk",
-                        "created": created, "model": model,
-                        "choices": [{"index": 0, "delta": {"content": item}, "finish_reason": None}],
-                    }
-                    await response.write(f"data: {json.dumps(content_chunk)}\n\n".encode())
+                    await _emit_content_chunk(str(item))
                 return time.monotonic()
 
             # Stream content chunks as they arrive from the agent

@@ -392,13 +392,15 @@ class TestAuth:
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(api_key: str = "", cors_origins=None) -> APIServerAdapter:
+def _make_adapter(api_key: str = "", cors_origins=None, extra_overrides=None) -> APIServerAdapter:
     """Create an adapter with optional API key."""
     extra = {}
     if api_key:
         extra["key"] = api_key
     if cors_origins is not None:
         extra["cors_origins"] = cors_origins
+    if extra_overrides:
+        extra.update(extra_overrides)
     config = PlatformConfig(enabled=True, extra=extra)
     return APIServerAdapter(config)
 
@@ -967,6 +969,52 @@ class TestChatCompletionsEndpoint:
                                 assert "ls -la" not in content or content == "Here are the files."
                 # Final content must also be present
                 assert "Here are the files." in body
+
+    @pytest.mark.asyncio
+    async def test_stream_can_mirror_tool_progress_as_content_for_openwebui(self):
+        """Opt-in compatibility mode mirrors tool lifecycle into delta.content.
+
+        Open WebUI's OpenAI chat-completions path may ignore custom SSE event
+        names, so this mode preserves the structured hermes.tool.progress event
+        while also emitting a short visible content marker.
+        """
+        import asyncio
+
+        adapter = _make_adapter(extra_overrides={"chat_tool_progress_as_content": True})
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            async def _mock_run_agent(**kwargs):
+                ts_cb = kwargs.get("tool_start_callback")
+                tc_cb = kwargs.get("tool_complete_callback")
+                cb = kwargs.get("stream_delta_callback")
+                if ts_cb:
+                    ts_cb("call_terminal_1", "terminal", {"command": "pwd"})
+                if tc_cb:
+                    tc_cb("call_terminal_1", "terminal", {"command": "pwd"}, "/tmp")
+                if cb:
+                    await asyncio.sleep(0.05)
+                    cb("Done.")
+                return (
+                    {"final_response": "Done.", "messages": [], "api_calls": 1},
+                    {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                )
+
+            with patch.object(adapter, "_run_agent", side_effect=_mock_run_agent):
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "test",
+                        "messages": [{"role": "user", "content": "where am I?"}],
+                        "stream": True,
+                    },
+                )
+                assert resp.status == 200
+                body = await resp.text()
+
+        assert "event: hermes.tool.progress" in body
+        assert "Hermes tool running:" in body
+        assert "Hermes tool completed: terminal" in body
+        assert "Done." in body
 
     @pytest.mark.asyncio
     async def test_stream_tool_progress_skips_internal_events(self, adapter):
