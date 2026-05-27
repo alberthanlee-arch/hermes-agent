@@ -7438,19 +7438,18 @@ class HermesCLI:
         _cprint(f"  ✓ Model switched: {result.new_model}")
         _cprint(f"    Provider: {provider_label}")
 
-        # Context: always resolve via the provider-aware chain so Codex OAuth,
-        # Copilot, and Nous-enforced caps win over the raw models.dev entry
-        # (e.g. gpt-5.5 is 1.05M on openai but 272K on Codex OAuth).
+        # Context: resolve for the selected model/provider, not any stale
+        # model.context_length override left by the previous model.
         mi = result.model_info
+        ctx = None
         try:
-            from hermes_cli.model_switch import resolve_display_context_length
-            ctx = resolve_display_context_length(
+            from hermes_cli.model_switch import resolve_switch_context_length
+            ctx = resolve_switch_context_length(
                 result.new_model,
                 result.target_provider,
                 base_url=result.base_url or self.base_url or "",
-                api_key=result.api_key or self.api_key or "",
+                api_key=result.api_key or (self.api_key if isinstance(self.api_key, str) else "") or "",
                 model_info=mi,
-                config_context_length=getattr(self.agent, "_config_context_length", None) if self.agent else None,
             )
             if ctx:
                 _cprint(f"    Context: {ctx:,} tokens")
@@ -7475,6 +7474,8 @@ class HermesCLI:
             save_config_value("model.default", result.new_model)
             if result.provider_changed:
                 save_config_value("model.provider", result.target_provider)
+            if ctx:
+                save_config_value("model.context_length", int(ctx))
             _cprint("    Saved to config.yaml (--global)")
         else:
             _cprint("    (session only — add --global to persist)")
@@ -7552,7 +7553,7 @@ class HermesCLI:
           /model <name> --provider <provider> — switch provider + model
           /model --provider <provider>        — switch to provider, auto-detect model
         """
-        from hermes_cli.model_switch import switch_model, parse_model_flags
+        from hermes_cli.model_switch import switch_model, parse_model_flags, resolve_switch_context_length
         from hermes_cli.providers import get_label
 
         # Parse args from the original command
@@ -7673,18 +7674,15 @@ class HermesCLI:
         _cprint(f"  ✓ Model switched: {result.new_model}")
         _cprint(f"    Provider: {provider_label}")
 
-        # Context: always resolve via the provider-aware chain so Codex OAuth,
-        # Copilot, and Nous-enforced caps win over the raw models.dev entry
-        # (e.g. gpt-5.5 is 1.05M on openai but 272K on Codex OAuth).
+        # Context: resolve for the selected model/provider, not any stale
+        # model.context_length override left by the previous model.
         mi = result.model_info
-        from hermes_cli.model_switch import resolve_display_context_length
-        ctx = resolve_display_context_length(
+        ctx = resolve_switch_context_length(
             result.new_model,
             result.target_provider,
             base_url=result.base_url or self.base_url or "",
-            api_key=result.api_key or self.api_key or "",
+            api_key=result.api_key or (self.api_key if isinstance(self.api_key, str) else "") or "",
             model_info=mi,
-            config_context_length=getattr(self.agent, "_config_context_length", None) if self.agent else None,
         )
         if ctx:
             _cprint(f"    Context: {ctx:,} tokens")
@@ -7712,6 +7710,8 @@ class HermesCLI:
             save_config_value("model.default", result.new_model)
             if result.provider_changed:
                 save_config_value("model.provider", result.target_provider)
+            if ctx:
+                save_config_value("model.context_length", int(ctx))
             _cprint("    Saved to config.yaml (--global)")
         else:
             _cprint("    (session only — add --global to persist)")

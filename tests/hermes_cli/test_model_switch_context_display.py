@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from hermes_cli.model_switch import resolve_display_context_length
+from hermes_cli.model_switch import resolve_display_context_length, resolve_switch_context_length
 
 
 class _FakeModelInfo:
@@ -146,3 +146,34 @@ class TestResolveDisplayContextLength:
                 custom_providers=custom_provs,
             )
         assert ctx == 400_000
+
+    def test_switch_context_ignores_stale_config_override(self):
+        """A newly selected model must use its provider-advertised window, not
+        the previous model.context_length override.
+        """
+        with patch(
+            "agent.model_metadata.get_model_context_length",
+            return_value=272_000,
+        ) as mocked:
+            ctx = resolve_switch_context_length(
+                "gpt-5.5",
+                "openai-codex",
+                base_url="https://chatgpt.com/backend-api/codex",
+                api_key="token",
+                model_info=_FakeModelInfo(1_050_000),  # type: ignore[arg-type]
+            )
+
+        assert ctx == 272_000
+        assert mocked.call_args.kwargs["config_context_length"] is None
+
+    def test_display_context_still_honors_current_config_override(self):
+        """The regular display path continues to honor the configured current
+        model override; only model switching drops stale inherited overrides.
+        """
+        ctx = resolve_display_context_length(
+            "current-model",
+            "custom",
+            config_context_length=544_000,
+            model_info=_FakeModelInfo(272_000),  # type: ignore[arg-type]
+        )
+        assert ctx == 544_000

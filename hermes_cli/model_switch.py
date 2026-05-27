@@ -572,7 +572,7 @@ def resolve_display_context_length(
     custom_providers: list | None = None,
     config_context_length: int | None = None,
 ) -> Optional[int]:
-    """Resolve the context length to show in /model output.
+    """Resolve the context length to show for the currently configured model.
 
     models.dev reports per-vendor context (e.g. gpt-5.5 = 1.05M on openai)
     but provider-enforced limits can be lower (e.g. Codex OAuth caps the
@@ -606,6 +606,34 @@ def resolve_display_context_length(
     if model_info is not None and model_info.context_window:
         return int(model_info.context_window)
     return None
+
+
+def resolve_switch_context_length(
+    model: str,
+    provider: str,
+    base_url: str = "",
+    api_key: str = "",
+    model_info: Optional[ModelInfo] = None,
+    custom_providers: list | None = None,
+) -> Optional[int]:
+    """Resolve context for a newly selected model/provider.
+
+    Model switching must not inherit ``model.context_length`` from the previous
+    model.  That config key is a runtime override for the currently configured
+    model; after selecting a different model, Hermes should move it to the
+    selected model's provider-advertised/default window instead of preserving a
+    stale override (for example 544k from a prior experiment on Codex gpt-5.5,
+    whose enforced window is 272k).
+    """
+    return resolve_display_context_length(
+        model,
+        provider,
+        base_url=base_url,
+        api_key=api_key,
+        model_info=model_info,
+        custom_providers=custom_providers,
+        config_context_length=None,
+    )
 
 
 # ---------------------------------------------------------------------------
