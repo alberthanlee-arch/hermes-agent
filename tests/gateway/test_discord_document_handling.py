@@ -278,6 +278,38 @@ class TestIncomingDocumentHandling:
         assert event.message_type == MessageType.DOCUMENT
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "content_type", "expected_mime"),
+        [
+            ("invoice.xls", "application/vnd.ms-excel", "application/vnd.ms-excel"),
+            (
+                "invoice.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            (
+                "invoice.xlsm",
+                "application/vnd.ms-excel.sheet.macroEnabled.12",
+                "application/vnd.ms-excel.sheet.macroEnabled.12",
+            ),
+        ],
+    )
+    async def test_spreadsheet_documents_cached(self, adapter, filename, content_type, expected_mime):
+        """Excel uploads should be cached and surfaced as documents, not dropped."""
+        msg = make_message([
+            make_attachment(filename=filename, content_type=content_type)
+        ])
+
+        with _mock_aiohttp_download(b"spreadsheet bytes"):
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert len(event.media_urls) == 1
+        assert os.path.exists(event.media_urls[0])
+        assert event.media_types == [expected_mime]
+        assert event.message_type == MessageType.DOCUMENT
+
+    @pytest.mark.asyncio
     async def test_download_error_handled(self, adapter):
         """If the HTTP download raises, the handler should not crash."""
         resp = AsyncMock()
