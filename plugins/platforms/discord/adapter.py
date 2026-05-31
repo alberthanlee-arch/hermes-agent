@@ -2750,6 +2750,8 @@ class DiscordAdapter(BasePlatformAdapter):
         default), and continues — it does NOT die on a single rate-limit
         hit.  Only CancelledError (from stop_typing) stops the loop.
         """
+        if os.getenv("DISCORD_TYPING_INDICATOR_DISABLED", "").lower() in {"1", "true", "yes", "on"}:
+            return
         if not self._client:
             return
         # Don't start a duplicate loop
