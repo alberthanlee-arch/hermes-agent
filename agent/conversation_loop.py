@@ -64,6 +64,34 @@ from utils import base_url_host_matches, env_var_enabled
 logger = logging.getLogger(__name__)
 
 
+def _tool_call_name(tool_call: Any) -> str:
+    """Return a normalized function name from an OpenAI-style tool call."""
+    fn = getattr(tool_call, "function", None)
+    name = getattr(fn, "name", "") if fn is not None else ""
+    return name.strip() if isinstance(name, str) else ""
+
+
+def _drop_nameless_tool_calls(tool_calls: list[Any], *, valid_tool_names: set[str]) -> list[Any]:
+    """Drop parser-noise tool calls with an empty function name when safe.
+
+    Some local OpenAI-compatible tool parsers emit an extra blank tool call in
+    the same assistant message as valid calls.  Leaving that blank call in place
+    makes the conversation loop mark the entire batch invalid and skip the real
+    work.  Drop only blank-name calls, and only when at least one nonblank valid
+    call remains; all-nameless or genuinely unknown-name batches still flow into
+    the existing invalid-tool correction path.
+    """
+    calls = list(tool_calls or [])
+    if not calls:
+        return calls
+    named = [tc for tc in calls if _tool_call_name(tc)]
+    if len(named) == len(calls):
+        return calls
+    if any(_tool_call_name(tc) in valid_tool_names for tc in named):
+        return named
+    return calls
+
+
 def _ollama_context_limit_error(agent: Any, request_tokens: int) -> Optional[str]:
     """Return a user-facing error when Ollama is loaded with too little context."""
     if not getattr(agent, "tools", None):
@@ -3802,6 +3830,25 @@ def run_conversation(
                         if repaired:
                             print(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'")
                             tc.function.name = repaired
+
+                # Some OpenAI-compatible local tool parsers occasionally emit a
+                # spurious extra tool_call with an empty function name alongside
+                # otherwise valid calls.  Treat that as parser noise instead of
+                # poisoning the whole batch and skipping the real calls.
+                original_tool_count = len(assistant_message.tool_calls)
+                assistant_message.tool_calls = _drop_nameless_tool_calls(
+                    assistant_message.tool_calls,
+                    valid_tool_names=agent.valid_tool_names,
+                )
+                if len(assistant_message.tool_calls) != original_tool_count:
+                    dropped = original_tool_count - len(assistant_message.tool_calls)
+                    logging.warning(
+                        "Dropped %d nameless tool_call(s) from model response before validation",
+                        dropped,
+                    )
+                    if not assistant_message.tool_calls:
+                        agent._buffer_vprint("⚠️  Model emitted only nameless tool call(s); sending correction request")
+
                 invalid_tool_calls = [
                     tc.function.name for tc in assistant_message.tool_calls
                     if tc.function.name not in agent.valid_tool_names

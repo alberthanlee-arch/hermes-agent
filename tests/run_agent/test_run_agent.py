@@ -54,6 +54,35 @@ def test_is_destructive_command_treats_install_as_mutating():
     assert run_agent._is_destructive_command("install template.env .env") is True
 
 
+def test_drop_nameless_tool_calls_keeps_valid_batch():
+    from agent.conversation_loop import _drop_nameless_tool_calls
+
+    good = SimpleNamespace(function=SimpleNamespace(name="skill_view"))
+    blank = SimpleNamespace(function=SimpleNamespace(name=""))
+    search = SimpleNamespace(function=SimpleNamespace(name="tool_search"))
+
+    result = _drop_nameless_tool_calls(
+        [good, blank, search],
+        valid_tool_names={"skill_view", "tool_search"},
+    )
+
+    assert result == [good, search]
+
+
+def test_drop_nameless_tool_calls_preserves_all_invalid_batch():
+    from agent.conversation_loop import _drop_nameless_tool_calls
+
+    blank = SimpleNamespace(function=SimpleNamespace(name=""))
+    unknown = SimpleNamespace(function=SimpleNamespace(name="not_a_tool"))
+
+    result = _drop_nameless_tool_calls(
+        [blank, unknown],
+        valid_tool_names={"skill_view"},
+    )
+
+    assert result == [blank, unknown]
+
+
 @pytest.fixture()
 def agent():
     """Minimal AIAgent with mocked OpenAI client and tool loading."""
