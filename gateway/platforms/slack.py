@@ -10,6 +10,7 @@ Uses slack-bolt (Python) with Socket Mode for:
 
 import asyncio
 import contextvars
+import contextlib
 import json
 import logging
 import os
@@ -2173,6 +2174,55 @@ class SlackAdapter(BasePlatformAdapter):
         self._cache_assistant_thread_metadata(metadata)
         self._seed_assistant_thread_session(metadata)
 
+
+    async def _try_ajapp_external_identity_verification(self, event: dict, text: str, *, channel_id: str, thread_ts: Optional[str], team_id: str = "") -> bool:
+        """Complete AJ App external-identity verification from a Slack reply code."""
+        if os.getenv("AJAPP_EXTERNAL_IDENTITY_VERIFY_ENABLED", "true").lower() not in {"1", "true", "yes", "on"}:
+            return False
+        raw = (text or "").strip()
+        match = re.search(r"\bAJ-\d{6}\b", raw, re.IGNORECASE)
+        if not match:
+            return False
+        compact = re.sub(r"[\s`*_~>:-]+", "", raw.upper())
+        if compact != match.group(0).upper().replace("-", "") and raw.upper() != match.group(0).upper():
+            return False
+        user_id = event.get("user") or ""
+        endpoint = os.getenv(
+            "AJAPP_EXTERNAL_IDENTITY_VERIFY_URL",
+            "https://ajapp.dnacouture.net/api/ajapp/external-identities/verify",
+        ).strip()
+        payload = {"provider": "slack", "externalUserId": user_id, "code": match.group(0).upper()}
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(endpoint, json=payload, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                    try:
+                        data = await resp.json(content_type=None)
+                    except Exception:
+                        data = {"error": await resp.text()}
+                    client = self._get_client(channel_id, team_id=team_id)
+                    post_kwargs = {"channel": channel_id, "text": ""}
+                    if thread_ts:
+                        post_kwargs["thread_ts"] = thread_ts
+                    if resp.status == 200 and data.get("verified"):
+                        post_kwargs["text"] = "✅ AJ App external identity verified for this Slack account."
+                        await client.chat_postMessage(**post_kwargs)
+                        logger.info("[Slack] AJ App external identity verified for %s", user_id)
+                        return True
+                    err = data.get("error") or data.get("message") or f"HTTP {resp.status}"
+                    post_kwargs["text"] = f"⚠️ AJ App verification did not complete: {err}"
+                    await client.chat_postMessage(**post_kwargs)
+                    logger.info("[Slack] AJ App external identity verification failed for %s: %s", user_id, err)
+                    return True
+        except Exception as exc:
+            logger.warning("[Slack] AJ App verification bridge failed: %s", exc, exc_info=True)
+            with contextlib.suppress(Exception):
+                client = self._get_client(channel_id, team_id=team_id)
+                post_kwargs = {"channel": channel_id, "text": "⚠️ AJ App verification bridge failed before reaching AJ App. Try again or use admin override."}
+                if thread_ts:
+                    post_kwargs["thread_ts"] = thread_ts
+                await client.chat_postMessage(**post_kwargs)
+            return True
+
     async def _handle_slack_message(self, event: dict) -> None:
         """Handle an incoming Slack message event."""
         # Dedup: Slack Socket Mode can redeliver events after reconnects (#4777)
@@ -2473,6 +2523,9 @@ class SlackAdapter(BasePlatformAdapter):
             )
             if thread_context:
                 text = thread_context + text
+
+        if await self._try_ajapp_external_identity_verification(event, text, channel_id=channel_id, thread_ts=thread_ts, team_id=team_id):
+            return
 
         # Determine message type
         msg_type = MessageType.TEXT

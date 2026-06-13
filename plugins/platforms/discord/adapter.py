@@ -4859,6 +4859,54 @@ class DiscordAdapter(BasePlatformAdapter):
                     raise Exception(f"HTTP {resp.status}")
                 return await resp.read()
 
+
+    async def _try_ajapp_external_identity_verification(self, message: DiscordMessage, content: str) -> bool:
+        """Complete AJ App external-identity verification from a Discord reply code.
+
+        Intercepts a bare AJ-###### challenge before it reaches the LLM. The AJ App
+        verify endpoint is public-token/code authenticated; we post the Discord
+        sender id as externalUserId so the app can match the pending challenge.
+        """
+        if os.getenv("AJAPP_EXTERNAL_IDENTITY_VERIFY_ENABLED", "true").lower() not in {"1", "true", "yes", "on"}:
+            return False
+        text = (content or "").strip()
+        match = re.search(r"\bAJ-\d{6}\b", text, re.IGNORECASE)
+        if not match:
+            return False
+        # Avoid eating unrelated prose that merely quotes a code; require a tight reply.
+        compact = re.sub(r"[\s`*_~>:-]+", "", text.upper())
+        if compact != match.group(0).upper().replace("-", "") and text.upper() != match.group(0).upper():
+            return False
+        endpoint = os.getenv(
+            "AJAPP_EXTERNAL_IDENTITY_VERIFY_URL",
+            "https://ajapp.dnacouture.net/api/ajapp/external-identities/verify",
+        ).strip()
+        payload = {
+            "provider": "discord",
+            "externalUserId": str(getattr(message.author, "id", "")),
+            "code": match.group(0).upper(),
+        }
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.post(endpoint, json=payload, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+                    try:
+                        data = await resp.json(content_type=None)
+                    except Exception:
+                        data = {"error": await resp.text()}
+                    if resp.status == 200 and data.get("verified"):
+                        await message.channel.send("✅ AJ App external identity verified for this Discord account.")
+                        logger.info("[%s] AJ App Discord external identity verified for %s", self.name, payload["externalUserId"])
+                        return True
+                    err = data.get("error") or data.get("message") or f"HTTP {resp.status}"
+                    await message.channel.send(f"⚠️ AJ App verification did not complete: {err}")
+                    logger.info("[%s] AJ App Discord external identity verification failed for %s: %s", self.name, payload["externalUserId"], err)
+                    return True
+        except Exception as exc:
+            logger.warning("[%s] AJ App Discord verification bridge failed: %s", self.name, exc, exc_info=True)
+            await message.channel.send("⚠️ AJ App verification bridge failed before reaching AJ App. Try again or use admin override.")
+            return True
+
     async def _handle_message(self, message: DiscordMessage, role_authorized: bool = False) -> None:
         """Handle incoming Discord messages."""
         # In server channels (not DMs), require the bot to be @mentioned
@@ -4903,6 +4951,9 @@ class DiscordAdapter(BasePlatformAdapter):
             normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
             normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
             message.content = normalized_content
+        if await self._try_ajapp_external_identity_verification(message, normalized_content):
+            return
+
         if not isinstance(message.channel, discord.DMChannel):
             channel_ids = {str(message.channel.id)}
             if parent_channel_id:
