@@ -131,6 +131,63 @@ def _coerce_request_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
+def _api_server_show_reasoning_enabled() -> bool:
+    """Return whether API-server responses should expose model reasoning.
+
+    The OpenAI-compatible chat-completions endpoint is normally a plain
+    ``message.content`` surface.  When the API-server display toggle is on,
+    preserve provider reasoning side-channels in OpenAI-compatible extension
+    fields so frontends such as Open WebUI can render a native reasoning pane.
+    """
+    try:
+        from gateway.display_config import resolve_display_setting
+        from gateway.run import _load_gateway_config
+
+        return bool(resolve_display_setting(
+            _load_gateway_config(),
+            "api_server",
+            "show_reasoning",
+            False,
+        ))
+    except Exception:
+        return False
+
+
+def _extract_reasoning_text(result: Any) -> str:
+    """Extract the last available assistant reasoning text from an agent result."""
+    if not isinstance(result, dict):
+        return ""
+    for key in ("last_reasoning", "reasoning", "reasoning_content"):
+        value = result.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    messages = result.get("messages")
+    if isinstance(messages, list):
+        for msg in reversed(messages):
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("role") == "user":
+                break
+            if msg.get("role") == "assistant":
+                for key in ("reasoning", "reasoning_content"):
+                    value = msg.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+    return ""
+
+
+def _attach_reasoning_fields(message: Dict[str, Any], reasoning_text: str) -> None:
+    """Attach widely-used reasoning extension fields to an OpenAI message/chunk."""
+    if not reasoning_text:
+        return
+    # Different OpenAI-compatible frontends/providers use different names.
+    # Open WebUI has rendered ``reasoning`` from raw vLLM DeepSeek responses;
+    # other clients look for ``reasoning_content``.  Include both as harmless
+    # extension fields rather than mixing reasoning into message.content.
+    message["reasoning"] = reasoning_text
+    message["reasoning_content"] = reasoning_text
+
+
 def _normalize_chat_content(
     content: Any, *, _max_depth: int = 10, _depth: int = 0,
 ) -> str:
@@ -2011,6 +2068,13 @@ class APIServerAdapter(BasePlatformAdapter):
         # Soft-partial path: we have *some* text but the run did not complete
         # (e.g. truncation with partial buffered output). Still 200 but signal
         # truncation via finish_reason="length" + Hermes-specific extras.
+        assistant_message = {
+            "role": "assistant",
+            "content": final_response,
+        }
+        if _api_server_show_reasoning_enabled():
+            _attach_reasoning_fields(assistant_message, _extract_reasoning_text(result))
+
         response_data = {
             "id": completion_id,
             "object": "chat.completion",
@@ -2019,10 +2083,7 @@ class APIServerAdapter(BasePlatformAdapter):
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": final_response,
-                    },
+                    "message": assistant_message,
                     "finish_reason": finish_reason,
                 }
             ],
@@ -2090,29 +2151,39 @@ class APIServerAdapter(BasePlatformAdapter):
             await response.write(f"data: {json.dumps(role_chunk)}\n\n".encode())
             last_activity = time.monotonic()
 
+            reasoning_display_enabled = _api_server_show_reasoning_enabled()
+            buffered_content: List[Any] = []
+
+            async def _emit_content(item):
+                content_chunk = {
+                    "id": completion_id, "object": "chat.completion.chunk",
+                    "created": created, "model": model,
+                    "choices": [{"index": 0, "delta": {"content": item}, "finish_reason": None}],
+                }
+                await response.write(f"data: {json.dumps(content_chunk)}\n\n".encode())
+                return time.monotonic()
+
             # Helper — route a queue item to the correct SSE event.
             async def _emit(item):
-                """Write a single queue item to the SSE stream.
+                """Write or buffer a single queue item for the SSE stream.
 
-                Plain strings are sent as normal ``delta.content`` chunks.
-                Tagged tuples ``("__tool_progress__", payload)`` are sent
-                as a custom ``event: hermes.tool.progress`` SSE event so
-                frontends can display them without storing the markers in
-                conversation history.  See #6972 for the original event,
-                #16588 for the ``toolCallId``/``status`` lifecycle fields.
+                Plain strings are normally sent as ``delta.content`` chunks.
+                When reasoning display is enabled, buffer content until the
+                agent completes so a final reasoning side-channel can be sent
+                before answer text; this matches Open WebUI's expected
+                thought-before-answer reveal instead of appending thoughts at
+                the end. Tagged tuples ``("__tool_progress__", payload)`` are
+                still sent immediately as custom lifecycle events.
                 """
                 if isinstance(item, tuple) and len(item) == 2 and item[0] == "__tool_progress__":
                     event_data = json.dumps(item[1])
                     await response.write(
                         f"event: hermes.tool.progress\ndata: {event_data}\n\n".encode()
                     )
+                elif reasoning_display_enabled:
+                    buffered_content.append(item)
                 else:
-                    content_chunk = {
-                        "id": completion_id, "object": "chat.completion.chunk",
-                        "created": created, "model": model,
-                        "choices": [{"index": 0, "delta": {"content": item}, "finish_reason": None}],
-                    }
-                    await response.write(f"data: {json.dumps(content_chunk)}\n\n".encode())
+                    await _emit_content(item)
                 return time.monotonic()
 
             # Stream content chunks as they arrive from the agent
@@ -2144,11 +2215,27 @@ class APIServerAdapter(BasePlatformAdapter):
 
             # Get usage from completed agent
             usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            result = {}
             try:
                 result, agent_usage = await agent_task
                 usage = agent_usage or usage
             except Exception as exc:
                 logger.warning("Agent task %s failed, usage data lost: %s", completion_id, exc)
+
+            if reasoning_display_enabled:
+                reasoning_text = _extract_reasoning_text(result)
+                if reasoning_text:
+                    reasoning_delta: Dict[str, Any] = {}
+                    _attach_reasoning_fields(reasoning_delta, reasoning_text)
+                    reasoning_chunk = {
+                        "id": completion_id, "object": "chat.completion.chunk",
+                        "created": created, "model": model,
+                        "choices": [{"index": 0, "delta": reasoning_delta, "finish_reason": None}],
+                    }
+                    await response.write(f"data: {json.dumps(reasoning_chunk)}\n\n".encode())
+                    last_activity = time.monotonic()
+                for item in buffered_content:
+                    last_activity = await _emit_content(item)
 
             # Finish chunk
             finish_chunk = {

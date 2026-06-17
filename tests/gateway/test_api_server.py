@@ -940,6 +940,101 @@ class TestChatCompletionsEndpoint:
             assert data["choices"][0]["message"]["content"] == mock_result["final_response"]
 
     @pytest.mark.asyncio
+    async def test_chat_completions_exposes_reasoning_when_enabled(self, adapter, monkeypatch):
+        """API-server chat completions preserve reasoning as extension fields."""
+        monkeypatch.setattr(
+            "gateway.platforms.api_server._api_server_show_reasoning_enabled",
+            lambda: True,
+        )
+        mock_result = {
+            "final_response": "final answer",
+            "last_reasoning": "visible reasoning side channel",
+            "messages": [],
+            "api_calls": 1,
+        }
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (
+                    mock_result,
+                    {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                )
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "hermes-agent",
+                        "messages": [{"role": "user", "content": "Hello"}],
+                        "stream": False,
+                    },
+                )
+
+            assert resp.status == 200
+            data = await resp.json()
+            message = data["choices"][0]["message"]
+            assert message["content"] == "final answer"
+            assert message["reasoning"] == "visible reasoning side channel"
+            assert message["reasoning_content"] == "visible reasoning side channel"
+
+    @pytest.mark.asyncio
+    async def test_streaming_chat_completions_exposes_reasoning_when_enabled(self, adapter, monkeypatch):
+        """Streaming chat completions emit reasoning delta extension fields."""
+        import asyncio
+        import json as _json
+
+        monkeypatch.setattr(
+            "gateway.platforms.api_server._api_server_show_reasoning_enabled",
+            lambda: True,
+        )
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            async def _mock_run_agent(**kwargs):
+                cb = kwargs.get("stream_delta_callback")
+                if cb:
+                    cb("final answer")
+                    await asyncio.sleep(0.01)
+                return (
+                    {"final_response": "final answer", "last_reasoning": "stream reasoning", "messages": [], "api_calls": 1},
+                    {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                )
+
+            with patch.object(adapter, "_run_agent", side_effect=_mock_run_agent):
+                resp = await cli.post(
+                    "/v1/chat/completions",
+                    json={
+                        "model": "test",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": True,
+                    },
+                )
+                assert resp.status == 200
+                body = await resp.text()
+
+        reasoning_deltas = []
+        content_deltas = []
+        reasoning_index = None
+        first_content_index = None
+        for idx, line in enumerate(body.splitlines()):
+            if not line.startswith("data: ") or line == "data: [DONE]":
+                continue
+            chunk = _json.loads(line[len("data: "):])
+            delta = chunk.get("choices", [{}])[0].get("delta", {})
+            if delta.get("reasoning"):
+                reasoning_deltas.append(delta)
+                reasoning_index = idx if reasoning_index is None else reasoning_index
+            if delta.get("content"):
+                content_deltas.append(delta["content"])
+                first_content_index = idx if first_content_index is None else first_content_index
+
+        assert reasoning_deltas
+        assert reasoning_deltas[-1]["reasoning"] == "stream reasoning"
+        assert reasoning_deltas[-1]["reasoning_content"] == "stream reasoning"
+        assert "".join(content_deltas) == "final answer"
+        assert reasoning_index is not None and first_content_index is not None
+        assert reasoning_index < first_content_index
+
+    @pytest.mark.asyncio
     async def test_stream_task_done_callback_enqueues_eos_for_chat_completions(self, adapter):
         """Regression guard for #24451: completion callback must signal SSE EOS."""
         app = _create_app(adapter)
