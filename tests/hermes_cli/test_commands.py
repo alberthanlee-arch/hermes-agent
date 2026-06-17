@@ -110,6 +110,9 @@ class TestResolveCommand:
         assert resolve_command("reload_mcp").name == "reload-mcp"
         assert resolve_command("codex_runtime").name == "codex-runtime"
         assert resolve_command("tasks").name == "agents"
+        rename = resolve_command("rename")
+        assert rename is not None
+        assert rename.name == "title"
 
     def test_topic_is_gateway_command(self):
         topic = resolve_command("topic")
@@ -151,6 +154,7 @@ class TestDerivedDicts:
         assert "/exit" in COMMANDS
         assert "/reload_mcp" in COMMANDS
         assert "/gateway" in COMMANDS
+        assert "/rename" in COMMANDS
 
     def test_commands_by_category_covers_all_categories(self):
         registry_categories = {cmd.category for cmd in COMMAND_REGISTRY if not cmd.gateway_only}
@@ -190,6 +194,10 @@ class TestGatewayKnownCommands:
         assert "bg" in GATEWAY_KNOWN_COMMANDS
         assert "background" in GATEWAY_KNOWN_COMMANDS
 
+    def test_rename_alias_in_gateway(self):
+        assert "rename" in GATEWAY_KNOWN_COMMANDS
+        assert "title" in GATEWAY_KNOWN_COMMANDS
+
     def test_is_frozenset(self):
         assert isinstance(GATEWAY_KNOWN_COMMANDS, frozenset)
 
@@ -216,6 +224,11 @@ class TestGatewayHelpLines:
         assert len(bg_line) == 1
         assert "/bg" in bg_line[0]
 
+    def test_includes_alias_note_for_rename(self):
+        lines = gateway_help_lines()
+        title_line = [l for l in lines if "`/title" in l]
+        assert len(title_line) == 1
+        assert "/rename" in title_line[0]
 
 class TestTelegramBotCommands:
     def test_returns_list_of_tuples(self):
