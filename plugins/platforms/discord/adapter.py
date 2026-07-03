@@ -3759,6 +3759,73 @@ class DiscordAdapter(BasePlatformAdapter):
             logger.error("[%s] Failed to get chat info for %s: %s", self.name, chat_id, e, exc_info=True)
             return {"name": str(chat_id), "type": "dm", "error": str(e)}
 
+    def _sanitize_thread_rename(self, name: str) -> str:
+        """Return a Discord-thread-safe name from a session title."""
+        cleaned = re.sub(r"\s+", " ", str(name or "")).strip()
+        cleaned = cleaned.strip(" -:.,\n\t")
+        if not cleaned:
+            cleaned = "Hermes Thread"
+        # Discord channel/thread names have a 100-character limit.
+        if len(cleaned) > 100:
+            cleaned = cleaned[:97].rstrip() + "..."
+        return cleaned
+
+    def _looks_like_generic_thread_name(self, name: str) -> bool:
+        """Heuristic for names Hermes may safely auto-replace."""
+        value = re.sub(r"\s+", " ", str(name or "")).strip().lower()
+        if not value:
+            return True
+        generic_prefixes = (
+            "thread",
+            "new thread",
+            "hermes thread",
+            "hermes chat",
+            "ai chat",
+            "chat",
+        )
+        if value.startswith(generic_prefixes):
+            return True
+        return bool(re.fullmatch(r"(thread|topic)[- #:]?\d+", value))
+
+    async def auto_rename_thread_for_session(
+        self,
+        thread_id: str,
+        title: str,
+        *,
+        only_generic: bool = True,
+    ) -> bool:
+        """Best-effort rename of a Discord thread from a Hermes session title."""
+        if not self._client or not thread_id:
+            return False
+        new_name = self._sanitize_thread_rename(title)
+        try:
+            channel = self._client.get_channel(int(thread_id))
+            if not channel:
+                channel = await self._client.fetch_channel(int(thread_id))
+        except Exception:
+            logger.debug("[%s] Failed to fetch Discord thread %s for rename", self.name, thread_id, exc_info=True)
+            return False
+        if not isinstance(channel, discord.Thread):
+            logger.debug("[%s] Refusing to rename non-thread channel %s", self.name, thread_id)
+            return False
+        old_name = getattr(channel, "name", "") or ""
+        if old_name == new_name:
+            return True
+        if only_generic and not self._looks_like_generic_thread_name(old_name):
+            logger.debug(
+                "[%s] Skipping Discord thread auto-rename for non-generic name %r",
+                self.name,
+                old_name,
+            )
+            return False
+        try:
+            await channel.edit(name=new_name, reason="Hermes session title")
+            logger.info("[%s] Renamed Discord thread %s: %r -> %r", self.name, thread_id, old_name, new_name)
+            return True
+        except Exception:
+            logger.warning("[%s] Discord thread rename failed for %s", self.name, thread_id, exc_info=True)
+            return False
+
     async def _resolve_allowed_usernames(self) -> None:
         """
         Resolve non-numeric entries in DISCORD_ALLOWED_USERS to Discord user IDs.
