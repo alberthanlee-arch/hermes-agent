@@ -3492,6 +3492,64 @@ class GatewaySlashCommandsMixin:
             else:
                 return t("gateway.title.current_no_title", session_id=session_id)
 
+    async def _handle_rename_command(self, event: MessageEvent) -> str:
+        """Handle /rename — rename the current Discord thread only."""
+        source = event.source
+        if source.platform != Platform.DISCORD:
+            return "/rename is only available in Discord threads."
+        if source.chat_type != "thread" and not source.thread_id:
+            return "/rename only works inside a Discord thread. Use /thread first."
+        if not self._session_db:
+            from hermes_state import format_session_db_unavailable
+            return format_session_db_unavailable(prefix=t("gateway.shared.session_db_unavailable_prefix"))
+
+        session_entry = self.session_store.get_or_create_session(source)
+        session_id = session_entry.session_id
+        try:
+            existing_title = await self._session_db.get_session_title(session_id)
+            if existing_title is None:
+                await self._session_db.create_session(
+                    session_id=session_id,
+                    source=source.platform.value if source.platform else "unknown",
+                    user_id=source.user_id,
+                    chat_id=source.chat_id,
+                    chat_type=source.chat_type,
+                    thread_id=source.thread_id,
+                )
+        except Exception:
+            logger.debug("Failed to ensure session exists for /rename", exc_info=True)
+            existing_title = None
+
+        title_arg = event.get_command_args().strip()
+        candidate = title_arg or existing_title or source.chat_name or "Hermes thread"
+        if not title_arg and " / #" in candidate:
+            candidate = candidate.rsplit(" / #", 1)[-1]
+        try:
+            from hermes_state import SessionDB
+            sanitized = SessionDB.sanitize_title(candidate)
+        except ValueError as e:
+            return t("gateway.shared.warn_passthrough", error=e)
+        sanitized = sanitized[:100].strip()
+        if not sanitized:
+            return "Thread name is empty after cleaning."
+
+        adapter = getattr(self, "adapters", {}).get(Platform.DISCORD)
+        if adapter is None:
+            return "Discord adapter is not available."
+        rename_thread = getattr(adapter, "rename_thread", None)
+        if not callable(rename_thread):
+            return "Discord adapter does not support thread rename in this build."
+        ok, detail = await rename_thread(source.thread_id or source.chat_id, sanitized, raw_message=getattr(event, "raw_message", None))
+        if not ok:
+            return f"Failed to rename Discord thread: {detail}"
+
+        if title_arg:
+            try:
+                await self._session_db.set_session_title(session_id, sanitized)
+            except Exception:
+                logger.debug("Failed to persist /rename title", exc_info=True)
+        return f"Renamed this thread to: {sanitized}"
+
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume command — list or switch to a previous session."""
         if not self._session_db:

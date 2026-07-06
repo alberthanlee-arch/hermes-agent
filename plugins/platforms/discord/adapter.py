@@ -3986,6 +3986,11 @@ class DiscordAdapter(BasePlatformAdapter):
         async def slash_title(interaction: discord.Interaction, name: str = ""):
             await self._run_simple_slash(interaction, f"/title {name}".strip())
 
+        @tree.command(name="rename", description="Rename the current Discord thread")
+        @discord.app_commands.describe(name="Thread name. Leave empty to use the session title or context.")
+        async def slash_rename(interaction: discord.Interaction, name: str = ""):
+            await self._run_simple_slash(interaction, f"/rename {name}".strip())
+
         @tree.command(name="resume", description="Resume a previously-named session")
         @discord.app_commands.describe(name="Session name to resume. Leave empty to list sessions.")
         async def slash_resume(interaction: discord.Interaction, name: str = ""):
@@ -4494,6 +4499,27 @@ class DiscordAdapter(BasePlatformAdapter):
             raw_message=interaction,
             channel_prompt=self._resolve_channel_prompt(channel_id, parent_id or None),
         )
+
+    async def rename_thread(self, thread_id: str, name: str, raw_message: Any = None) -> tuple[bool, str]:
+        """Rename an existing Discord thread by ID."""
+        if not thread_id:
+            return False, "missing thread id"
+        channel = getattr(raw_message, "channel", None) if raw_message is not None else None
+        if not isinstance(channel, discord.Thread) or str(getattr(channel, "id", "")) != str(thread_id):
+            channel = self._client.get_channel(int(thread_id)) if self._client else None
+        if channel is None and self._client:
+            try:
+                channel = await self._client.fetch_channel(int(thread_id))
+            except Exception as exc:
+                return False, str(exc)
+        if not isinstance(channel, discord.Thread):
+            return False, "target is not a Discord thread"
+        try:
+            await channel.edit(name=name[:100], reason="Hermes /rename")
+            return True, "ok"
+        except Exception as exc:
+            logger.exception("[%s] Failed to rename Discord thread %s", self.name, thread_id)
+            return False, str(exc)
 
     # ------------------------------------------------------------------
     # Thread creation helpers
@@ -5889,7 +5915,13 @@ class DiscordAdapter(BasePlatformAdapter):
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels_raw = os.getenv("DISCORD_NO_THREAD_CHANNELS", "")
             no_thread_channels = {ch.strip() for ch in no_thread_channels_raw.split(",") if ch.strip()}
-            skip_thread = bool(channel_keys & no_thread_channels) or is_free_channel
+            auto_thread_free_response_raw = os.getenv("DISCORD_AUTO_THREAD_FREE_RESPONSE")
+            if auto_thread_free_response_raw is None or not auto_thread_free_response_raw.strip():
+                auto_thread_free_response_raw = str(getattr(self.config, "extra", {}).get("auto_thread_free_response", "false"))
+            auto_thread_free_response = auto_thread_free_response_raw.lower() in {"true", "1", "yes"}
+            skip_thread = bool(channel_keys & no_thread_channels) or (
+                is_free_channel and not auto_thread_free_response
+            )
             auto_thread = os.getenv("DISCORD_AUTO_THREAD", "true").lower() in {"true", "1", "yes"}
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
             if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
