@@ -1463,6 +1463,70 @@ class DiscordAdapter(BasePlatformAdapter):
         payload = json.dumps(desired, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def _desired_command_sync_keys(self) -> set[tuple[int, str]]:
+        tree = self._client.tree if self._client else None
+        if tree is None:
+            return set()
+        return {
+            (
+                int(payload.get("type", 1) or 1),
+                str(payload.get("name", "") or "").lower(),
+            )
+            for command in tree.get_commands()
+            for payload in [command.to_dict(tree)]
+        }
+
+    async def _remote_command_sync_drift_reason(self) -> Optional[str]:
+        """Return why cached slash-command state is unsafe to trust.
+
+        The local fingerprint cache only proves that a previous sync attempt
+        succeeded for the desired command tree. It does not prove Discord's
+        remote registry still has those commands: commands can be manually
+        deleted, guild/global shadows can confuse operators, and failed deploys
+        can leave stale state. Before honoring a cached "already synced"
+        result, do a cheap readback of the global command names. Any missing,
+        extra, or duplicate remote command forces the safe reconciler to run.
+        """
+        if not self._client:
+            return None
+        tree = getattr(self._client, "tree", None)
+        fetch = getattr(tree, "fetch_commands", None)
+        if tree is None or fetch is None:
+            return None
+        desired_keys = self._desired_command_sync_keys()
+        try:
+            existing_commands = await fetch()
+        except Exception as exc:
+            logger.debug(
+                "[%s] Could not verify Discord slash-command readback before cache skip: %s",
+                self.name,
+                exc,
+                exc_info=True,
+            )
+            return None
+        existing_keys: list[tuple[int, str]] = []
+        for command in existing_commands:
+            existing_keys.append((
+                int(getattr(getattr(command, "type", None), "value", getattr(command, "type", 1)) or 1),
+                str(getattr(command, "name", "") or "").lower(),
+            ))
+        existing_set = set(existing_keys)
+        missing = sorted(name for _type, name in desired_keys - existing_set)
+        extra = sorted(name for _type, name in existing_set - desired_keys)
+        duplicates = sorted(
+            name
+            for key in set(existing_keys)
+            if existing_keys.count(key) > 1
+            for _type, name in [key]
+        )
+        if missing:
+            return f"remote registry missing desired command(s): {missing}"
+        if duplicates:
+            return f"remote registry has duplicate command name(s): {duplicates}"
+        if extra:
+            return f"remote registry has stale command(s): {extra}"
+        return None
+
     def _command_sync_skip_reason(self, app_id: Any, fingerprint: str) -> Optional[str]:
         entry = self._read_command_sync_state().get(self._command_sync_state_key(app_id))
         if not isinstance(entry, dict):
@@ -1600,8 +1664,15 @@ class DiscordAdapter(BasePlatformAdapter):
             fingerprint = self._desired_command_sync_fingerprint()
             skip_reason = self._command_sync_skip_reason(app_id, fingerprint)
             if skip_reason:
-                logger.info("[%s] Skipping Discord slash command sync: %s", self.name, skip_reason)
-                return
+                drift_reason = await self._remote_command_sync_drift_reason()
+                if not drift_reason:
+                    logger.info("[%s] Skipping Discord slash command sync: %s", self.name, skip_reason)
+                    return
+                logger.info(
+                    "[%s] Discord slash-command cache invalidated: %s",
+                    self.name,
+                    drift_reason,
+                )
             self._record_command_sync_attempt(app_id, fingerprint)
 
             http = getattr(self._client, "http", None)

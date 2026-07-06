@@ -731,9 +731,24 @@ async def test_post_connect_initialization_skips_same_fingerprint_after_success(
                 "options": [],
             }
 
+    class _ExistingCommand:
+        id = 11
+        name = "status"
+        type = SimpleNamespace(value=1)
+
+        def to_dict(self):
+            return {
+                "id": self.id,
+                "application_id": 999,
+                "name": "status",
+                "description": "Show Hermes status",
+                "type": 1,
+                "options": [],
+            }
+
     fake_tree = SimpleNamespace(
         get_commands=lambda: [_DesiredCommand()],
-        fetch_commands=AsyncMock(return_value=[]),
+        fetch_commands=AsyncMock(side_effect=[[], [_ExistingCommand()]]),
     )
     fake_http = SimpleNamespace(
         upsert_global_command=AsyncMock(),
@@ -750,8 +765,43 @@ async def test_post_connect_initialization_skips_same_fingerprint_after_success(
     await adapter._run_post_connect_initialization()
     await adapter._run_post_connect_initialization()
 
-    fake_tree.fetch_commands.assert_awaited_once()
+    assert fake_tree.fetch_commands.await_count == 2
     fake_http.upsert_global_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_post_connect_initialization_resyncs_when_cached_remote_missing(tmp_path, monkeypatch):
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
+
+    class _DesiredCommand:
+        def to_dict(self, tree):
+            return {"name": "rename", "description": "Rename thread", "type": 1, "options": []}
+
+    fake_tree = SimpleNamespace(
+        get_commands=lambda: [_DesiredCommand()],
+        fetch_commands=AsyncMock(return_value=[]),
+    )
+    adapter._client = SimpleNamespace(
+        tree=fake_tree,
+        http=SimpleNamespace(),
+        application_id=999,
+        user=SimpleNamespace(id=999),
+    )
+
+    fingerprint = adapter._desired_command_sync_fingerprint()
+    adapter._record_command_sync_success(999, fingerprint, {
+        "total": 1, "unchanged": 1, "updated": 0, "recreated": 0, "created": 0, "deleted": 0,
+    })
+    sync = AsyncMock(return_value={
+        "total": 1, "unchanged": 0, "updated": 0, "recreated": 0, "created": 1, "deleted": 0,
+    })
+    monkeypatch.setattr(adapter, "_safe_sync_slash_commands", sync)
+
+    await adapter._run_post_connect_initialization()
+
+    fake_tree.fetch_commands.assert_awaited_once()
+    sync.assert_awaited_once()
 
 
 @pytest.mark.asyncio
