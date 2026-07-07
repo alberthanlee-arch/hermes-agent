@@ -10479,6 +10479,52 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             source.chat_id or "unknown", _msg_preview, _reply_id, _reply_txt,
         )
 
+        # KARINA-QUICKSHEET-FASTPATH-20260706: Karina's !quicksheet commands
+        # are deterministic AJ App report exports and must not wait on the
+        # chat model. This profile-scoped fast path runs the proven wrapper and
+        # sends its final MEDIA line directly through the platform adapter.
+        # Without this, a slow/stalled model endpoint leaves staff seeing
+        # "waiting for stream response" before the command even executes.
+        try:
+            _home_for_fastpath = str(Path(os.environ.get("HERMES_HOME") or "").expanduser())
+            _text_for_fastpath = (event.text or "").strip()
+            _m = re.fullmatch(r"!quicksheet\s+(15|30|60|new)(?:\s+top\s+(\d{1,2}))?", _text_for_fastpath, flags=re.I)
+            if _home_for_fastpath.endswith("/profiles/karina") and _m:
+                _selector = _m.group(1).lower()
+                _limit = int(_m.group(2) or 20)
+                _limit = max(1, min(20, _limit))
+                _cmd = [
+                    sys.executable,
+                    "/Users/lee/.hermes/profiles/karina/scripts/ajapp_quicksheet_command.py",
+                    _selector,
+                    "--limit", str(_limit),
+                ]
+                if _platform_name == "slack" and getattr(source, "user_id", None):
+                    _cmd.extend(["--slack-user-id", str(source.user_id)])
+                    # Karina's Slack app currently lacks files:write, so a
+                    # MEDIA marker creates a false post-success error bubble
+                    # even though the PDF was generated and emailed. Slack gets
+                    # email confirmation only; Discord/other platforms can
+                    # still receive native attachments.
+                    _cmd.append("--no-media")
+                logger.info("karina quicksheet fastpath: selector=%s limit=%s platform=%s chat=%s", _selector, _limit, _platform_name, source.chat_id)
+
+                def _run_quicksheet_fastpath():
+                    import subprocess
+                    return subprocess.run(_cmd, text=True, capture_output=True, timeout=300)
+
+                _proc = await asyncio.to_thread(_run_quicksheet_fastpath)
+                _out = (_proc.stdout or "").strip().splitlines()
+                _err = (_proc.stderr or "").strip().splitlines()
+                _final = next((ln for ln in reversed(_out) if ln.strip()), "")
+                if _proc.returncode != 0 or not _final:
+                    _tail = (_err[-1] if _err else (_out[-1] if _out else "unknown error"))
+                    _final = f"Blocked — AJ App Quicksheet command failed: {_tail[:300]}"
+                await self._deliver_platform_notice(source, _final)
+                return _final
+        except Exception as _fastpath_exc:
+            logger.exception("karina quicksheet fastpath failed; falling back to agent: %s", _fastpath_exc)
+
         # Get or create session
         # Topic-mode DMs: rewrite a stale/foreign thread_id to the user's
         # last-active topic so a cross-topic Reply or stripped plain reply
